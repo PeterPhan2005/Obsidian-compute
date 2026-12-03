@@ -6,14 +6,12 @@ import {
   Route,
   Link,
   NavLink,
-  Outlet,
   useNavigate,
   useLocation,
   useMatch,
 } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
-  Search,
   ShoppingBag,
   User,
   Menu,
@@ -28,6 +26,7 @@ import {
   changeSession,
   currentSessionMarker,
   isPrivateQuery,
+  productDetailPath,
   sessionChangeKey,
   sessionQueryKey,
   setRequestIdentity,
@@ -36,13 +35,24 @@ import {
   useData,
   useSession,
 } from "./api";
-import { Guard, ScrollTop, ErrorBoundary, ErrorBox } from "./ui";
+import { Guard, ErrorBoundary, ErrorBox } from "./ui";
+import { RouteContent } from "./navigation";
+import { SearchAutocomplete } from "./search-autocomplete";
+import { MiniCart } from "./mini-cart";
 import {
   receiptSuccessPath,
   resetPasswordPath,
   setSensitiveReferrerPolicy,
 } from "./receipt-location";
-import { Home, Catalog, ProductDetail, Cart, Checkout, Success } from "./store";
+import {
+  Home,
+  Catalog,
+  ProductDetail,
+  Cart,
+  Checkout,
+  Success,
+  CartAddFeedbackContext,
+} from "./store";
 import {
   Login,
   Register,
@@ -72,7 +82,9 @@ import {
   CouponForm,
   CouponDetail,
 } from "./admin";
+import { ThemeToggle } from "./theme-toggle.jsx";
 import "./styles.css";
+import "./theme.css";
 const client = new QueryClient({
   defaultOptions: {
     queries: { retry: 1, staleTime: 15000, refetchOnWindowFocus: true },
@@ -166,21 +178,72 @@ function Layout() {
   );
 }
 function LayoutContent({ outletKey }) {
-  const { user, cacheScope, changeIdentity } = useSession();
+  const { user, cacheScope, changeIdentity, isPending: sessionPending } = useSession();
+  const { key: locationKey, pathname } = useLocation();
+  const [bagView, setBagView] = useState(null);
+  const bagButton = useRef(null);
+  const drawerOpen = bagView?.pathname === pathname && user?.role !== "ADMIN" &&
+    (!bagView.scope || bagView.scope === cacheScope);
+  useLayoutEffect(() => {
+    if (!bagView) return;
+    if (!drawerOpen) setBagView(null);
+    else if (!bagView.scope && cacheScope)
+      setBagView({ ...bagView, scope: cacheScope });
+  }, [bagView, cacheScope, drawerOpen]);
   const cart = useData("/cart", {
     enabled: !!cacheScope && (!user || user.role === "CUSTOMER"),
   });
+  const itemCount = cart.data?.data.itemCount ?? 0;
+  const [cartAddition, setCartAddition] = useState(null);
+  const lastPulsedAddition = useRef(null);
+  const bagPulseSequence = useRef(0);
+  const [bagPulse, setBagPulse] = useState(null);
+  useLayoutEffect(() => {
+    if (
+      !cartAddition ||
+      lastPulsedAddition.current === cartAddition ||
+      cartAddition.scope !== cacheScope ||
+      cartAddition.itemCount !== itemCount ||
+      performance.now() - cartAddition.time > 450
+    )
+      return;
+    lastPulsedAddition.current = cartAddition;
+    setBagPulse({ scope: cacheScope, id: ++bagPulseSequence.current });
+  }, [cartAddition, cacheScope, itemCount]);
+  useEffect(() => {
+    if (!bagPulse) return;
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const clear = () => setBagPulse((active) => (active === bagPulse ? null : active));
+    const checkVisibility = () => {
+      if (document.hidden || motion.matches) clear();
+    };
+    checkVisibility();
+    // A slow paint can start the CSS pulse after this React commit.
+    const expiry = setTimeout(clear, 2500);
+    motion.addEventListener("change", checkVisibility);
+    document.addEventListener("visibilitychange", checkVisibility);
+    return () => {
+      clearTimeout(expiry);
+      motion.removeEventListener("change", checkVisibility);
+      document.removeEventListener("visibilitychange", checkVisibility);
+    };
+  }, [bagPulse]);
+  const pulseKey = bagPulse?.scope === cacheScope ? bagPulse.id : undefined;
   const logoutAction = useAction();
   const navigate = useNavigate();
-  const [mobile, setMobile] = useState(false),
-    [search, setSearch] = useState("");
+  const [mobile, setMobile] = useState(false);
+  const mainNav = useRef(null);
+  const menuButton = useRef(null);
   useEffect(() => {
     const onEscape = (e) => {
-      if (e.key === "Escape") setMobile(false);
+      if (e.key !== "Escape" || !mobile) return;
+      if (mainNav.current?.contains(document.activeElement))
+        menuButton.current?.focus();
+      setMobile(false);
     };
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
-  }, []);
+  }, [mobile]);
   const logout = () =>
     logoutAction.run(
       () =>
@@ -195,7 +258,6 @@ function LayoutContent({ outletKey }) {
     );
   return (
     <>
-      <ScrollTop />
       <div className="announcement">
         <span>CONSIDERED HARDWARE. EXTRAORDINARY POSSIBILITIES.</span>
         <span>Vietnam · VND</span>
@@ -209,6 +271,8 @@ function LayoutContent({ outletKey }) {
             </span>
           </Link>
           <nav
+            id="main-navigation"
+            ref={mainNav}
             className={mobile ? "main-nav open" : "main-nav"}
             aria-label="Main navigation"
           >
@@ -232,23 +296,14 @@ function LayoutContent({ outletKey }) {
             </Link>
           </nav>
           <div className="header-actions">
-            <form
+            <SearchAutocomplete
               className="header-search"
-              onSubmit={(e) => {
-                e.preventDefault();
-                navigate(`/products?q=${encodeURIComponent(search)}`);
-              }}
-            >
-              <input
-                aria-label="Search products"
-                placeholder="Find your next upgrade"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              <button aria-label="Search">
-                <Search size={18} />
-              </button>
-            </form>
+              label="Search products"
+              placeholder="Find your next upgrade"
+              resetKey={locationKey}
+              onSearch={(term) => navigate(term ? `/products?q=${encodeURIComponent(term)}` : "/products")}
+              onSuggestion={(product) => navigate(productDetailPath(product.slug))}
+            />
             <Link
               className="icon-button"
               aria-label={user ? "Your account" : "Sign in"}
@@ -259,17 +314,38 @@ function LayoutContent({ outletKey }) {
               <User size={20} />
             </Link>
             {user?.role !== "ADMIN" && (
-              <Link
+              <button
+                type="button"
                 className="icon-button bag-link"
-                to="/cart"
+                ref={bagButton}
                 aria-label="Shopping bag"
+                aria-haspopup="dialog"
+                aria-expanded={drawerOpen}
+                onClick={() => {
+                  setBagView({ pathname, scope: cacheScope });
+                  if (cacheScope && cart.isStale && !cart.isFetching)
+                    void cart.refetch({ cancelRefetch: false });
+                }}
               >
-                <ShoppingBag size={20} />
-                {!!cart.data?.data.itemCount && (
-                  <span>{cart.data.data.itemCount}</span>
-                )}
-              </Link>
+                <ShoppingBag
+                  key={`icon-${pulseKey}`}
+                  className={pulseKey ? "bag-icon-pulse" : undefined}
+                  size={20}
+                />
+                <span
+                  key={`count-${pulseKey}`}
+                  aria-hidden="true"
+                  className={pulseKey ? "bag-count-pulse" : undefined}
+                  onAnimationEnd={(event) => {
+                    if (event.animationName === "bag-count-pulse")
+                      setBagPulse((active) => active === bagPulse ? null : active);
+                  }}
+                >
+                  {itemCount || ""}
+                </span>
+              </button>
             )}
+            <ThemeToggle />
             {user && (
               <button
                 className="icon-button logout"
@@ -281,8 +357,10 @@ function LayoutContent({ outletKey }) {
             )}
             <button
               className="icon-button mobile-menu"
+              ref={menuButton}
               aria-label={mobile ? "Close menu" : "Open menu"}
               aria-expanded={mobile}
+              aria-controls="main-navigation"
               onClick={() => setMobile(!mobile)}
             >
               {mobile ? <X /> : <Menu />}
@@ -291,7 +369,18 @@ function LayoutContent({ outletKey }) {
         </div>
       </header>
       <ErrorBox error={logoutAction.error} />
-      <Outlet key={outletKey} />
+      {drawerOpen && (
+        <MiniCart
+          query={cart}
+          sessionPending={sessionPending}
+          sessionReady={Boolean(cacheScope)}
+          openerRef={bagButton}
+          onDismiss={() => setBagView(null)}
+        />
+      )}
+      <CartAddFeedbackContext.Provider value={setCartAddition}>
+        <RouteContent outletKey={outletKey} />
+      </CartAddFeedbackContext.Provider>
       <footer className="footer">
         <div className="container footer-top">
           <div>

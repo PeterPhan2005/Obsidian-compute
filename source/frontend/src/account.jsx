@@ -34,10 +34,10 @@ import {
   PageTitle,
   AddressFields,
   Empty,
-  Pagination,
   OrderContent,
   Status,
 } from "./ui";
+import { PagedResults } from "./navigation";
 function AuthLayout({ title, eyebrow, children }) {
   return (
     <main className="auth-layout container">
@@ -478,6 +478,7 @@ export function Profile() {
         <form
           onSubmit={async (e) => {
             e.preventDefault();
+            setSaved(false);
             if (
               await action.run(() =>
                 api("/me", {
@@ -527,12 +528,14 @@ export function Addresses() {
   const q = useData("/me/addresses"),
     [editing, setEditing] = useState(null),
     [form, setForm] = useState(emptyAddress),
+    [saved, setSaved] = useState(false),
     action = useAction();
   const denied = [q.error, action.error].find(isAuthorizationError);
   useEffect(() => {
     if (denied) {
       setEditing(null);
       setForm(emptyAddress);
+      setSaved(false);
     }
   }, [denied]);
   if (denied) return <ErrorBox error={denied} />;
@@ -543,6 +546,7 @@ export function Addresses() {
         <button
           className="button secondary"
           onClick={() => {
+            setSaved(false);
             setEditing("new");
             setForm({ ...emptyAddress });
           }}
@@ -552,6 +556,7 @@ export function Addresses() {
         </button>
       </div>
       <ErrorBox error={q.error || action.error} />
+      {saved && <Notice>Address saved.</Notice>}
       {q.isPending ? (
         <Loading />
       ) : (
@@ -572,6 +577,7 @@ export function Addresses() {
                 <button
                   className="text-link"
                   onClick={() => {
+                    setSaved(false);
                     setEditing(a.id);
                     setForm({
                       recipientName: a.recipientName,
@@ -633,7 +639,10 @@ export function Addresses() {
                   { method: editing === "new" ? "POST" : "PATCH", body: form },
                 ),
               );
-              if (r) setEditing(null);
+              if (r) {
+                setEditing(null);
+                setSaved(true);
+              }
             }}
           >
             <AddressFields value={form} onChange={setForm} phoneOptional />
@@ -678,6 +687,7 @@ export function Security() {
       <form
         onSubmit={async (e) => {
           e.preventDefault();
+          setSaved(false);
           const form = e.currentTarget,
             fd = new FormData(form);
           const r = await action.run(async () => {
@@ -737,10 +747,8 @@ export function OrderHistory() {
     <>
       <h2>Your orders</h2>
       <ErrorBox error={q.error} />
-      {q.isPending ? (
-        <Loading />
-      ) : q.data?.data.length ? (
-        <>
+      <PagedResults query={q} page={page} onChange={setPage}>
+        {q.data?.data.length ? (
           <div className="order-cards">
             {q.data.data.map((o) => (
               <Link
@@ -761,14 +769,13 @@ export function OrderHistory() {
               </Link>
             ))}
           </div>
-          <Pagination meta={q.data.meta} onChange={setPage} />
-        </>
-      ) : (
-        <Empty title="Your story starts here.">
-          Your purchases will appear here, including orders placed as a guest
-          with this email.
-        </Empty>
-      )}
+        ) : q.data ? (
+          <Empty title="Your story starts here.">
+            Your purchases will appear here, including orders placed as a guest
+            with this email.
+          </Empty>
+        ) : null}
+      </PagedResults>
     </>
   );
 }
@@ -822,10 +829,7 @@ export function Loyalty() {
       </div>
       <h2>Your rewards history</h2>
       <ErrorBox error={q.error} />
-      {q.isPending ? (
-        <Loading />
-      ) : (
-        <>
+      <PagedResults query={q} page={page} onChange={setPage}>
           <div className="table-wrap">
             <table>
               <thead>
@@ -862,9 +866,7 @@ export function Loyalty() {
               </tbody>
             </table>
           </div>
-          <Pagination meta={q.data?.meta} onChange={setPage} />
-        </>
-      )}
+      </PagedResults>
     </>
   );
 }

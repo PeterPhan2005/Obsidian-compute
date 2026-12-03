@@ -150,7 +150,7 @@ test("Identity changes and denied requests do not display retained private reads
     await expect(page).toHaveURL(/\/admin$/);
     await expect(page.getByRole("alert")).toHaveText(/Dashboard unavailable/);
     await expect(page.getByText(secondAddress.recipientName)).toHaveCount(0);
-    await expect(page.getByRole("link", { name: "Shopping bag", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Shopping bag", exact: true })).toHaveCount(0);
   } finally {
     releaseAddress.resolve();
   }

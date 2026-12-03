@@ -13,12 +13,10 @@ export const token = () => randomBytes(32).toString("base64url");
 export const keyedHash = (value) =>
   createHmac("sha256", secret).update(value).digest("hex");
 export function equal(a, b) {
-  return (
-    typeof a === "string" &&
-    typeof b === "string" &&
-    a.length === b.length &&
-    timingSafeEqual(Buffer.from(a), Buffer.from(b))
-  );
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
 }
 export class AppError extends Error {
   constructor(status, code, message, details) {

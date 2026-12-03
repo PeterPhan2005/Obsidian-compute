@@ -3,7 +3,9 @@ import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { db } from "../src/db.js";
+import { hash } from "../src/lib.js";
 import { Client, purchase, review, shipping, submit } from "./checkout-fixtures.js";
+import { isolatedServices } from "./isolated-services.js";
 
 let admin, template;
 
@@ -144,6 +146,64 @@ test("Checkout recovery follows the Customer cart through login, logout and gues
   assert.deepEqual((await recovery(guest, guestKey)).body.data, { state: "unconfirmed" });
   assert.ok((await recovery(guest, key)).body.data.receiptToken === committed.body.data.receiptToken);
   await changeCart(guest, "DELETE", undefined, merged.body.data.items[0].id);
+});
+
+test("Equivalent checkout UUID spellings replay and recover the original receipt, including legacy uppercase receipts", async () => {
+  const client = new Client();
+  const key = `a${randomUUID().slice(1)}`;
+  const uppercaseKey = key.toUpperCase();
+  const variant = template.variants.find((item) => item.isActive && item.stock > 1);
+  assert.ok(variant);
+  await changeCart(client, "POST", { variantId: variant.id, quantity: 1 });
+  const request = await review(client, purchase(`uuid-case-${key}@example.com`));
+  const committed = await submit(client, request, uppercaseKey);
+  assert.equal(committed.status, 201, committed.body.error?.code);
+  const { order, receiptToken } = committed.body.data;
+
+  async function assertReceipt(requestKey, expectedHash) {
+    const replay = await submit(client, request, requestKey);
+    assert.equal(replay.status, 201, replay.body.error?.code);
+    assert.equal(replay.body.data.order.id, order.id);
+    assert.equal(hash(replay.body.data.receiptToken), expectedHash);
+    const recovery = await client.request("/checkout/recovery", "POST", undefined, {
+      "Idempotency-Key": requestKey,
+    });
+    assert.equal(recovery.status, 200, recovery.body.error?.code);
+    assert.equal(recovery.body.data.state, "complete");
+    assert.equal(hash(recovery.body.data.receiptToken), expectedHash);
+    const receipt = await client.request("/checkout/receipts", "GET", undefined, {
+      "X-Receipt-Token": recovery.body.data.receiptToken,
+    });
+    assert.equal(receipt.status, 200, receipt.body.error?.code);
+    assert.equal(receipt.body.data.id, order.id);
+  }
+
+  const storedOrder = await db("orders").where({ id: order.id }).first("payment_reference");
+  assert.equal(storedOrder.payment_reference, `sandbox_${key}`);
+  await assertReceipt(key, hash(receiptToken));
+  await assertReceipt(uppercaseKey, hash(receiptToken));
+
+  // Recreate the prior storage format using the isolated API's signing key.
+  // Only the receipt digest leaves that container.
+  const { docker, container } = isolatedServices();
+  const legacyHash = docker("exec", container("api-a"), "node", "--input-type=module", "-e",
+    "import { hash, keyedHash } from './backend/src/lib.js'; console.log(hash(keyedHash(process.argv[1])));",
+    `receipt:${uppercaseKey}:${order.id}`,
+  );
+  assert.match(legacyHash, /^[a-f0-9]{64}$/);
+  assert.notEqual(legacyHash, hash(receiptToken));
+  await db.transaction(async (tx) => {
+    assert.equal(await tx("orders").where({ id: order.id })
+      .update({ payment_reference: `sandbox_${uppercaseKey}` }), 1);
+    assert.equal(await tx("payment_attempts").where({ checkout_key: key })
+      .update({ provider_reference: `sandbox_${uppercaseKey}` }), 1);
+    assert.equal(await tx("receipt_tokens").where({ order_id: order.id })
+      .update({ token_hash: legacyHash }), 1);
+  });
+  await assertReceipt(key, legacyHash);
+  await assertReceipt(uppercaseKey, legacyHash);
+  const { count } = await db("checkout_idempotency").where({ order_id: order.id }).count().first();
+  assert.equal(count, 1);
 });
 
 test("New checkout must match the reviewed product configuration, quantities and locked selling prices", async (t) => {

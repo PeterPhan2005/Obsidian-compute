@@ -278,6 +278,25 @@ export function useData(path, options = {}) {
     privatePath.test(path),
   );
 }
+export const productDetailPath = (slug) => `/products/${encodeURIComponent(slug)}`;
+export function productDetailQuery(slug) {
+  const path = productDetailPath(slug);
+  return {
+    queryKey: [path],
+    queryFn: async ({ signal }) => {
+      try {
+        return await api(path, { signal });
+      } catch (error) {
+        if (error.status === 404) return { data: null };
+        throw error;
+      }
+    },
+  };
+}
+export function useProductDetail(slug) {
+  return useScopedQuery(productDetailQuery(slug), false);
+}
+
 export function useAction() {
   const [pending, setPending] = useState(false),
     [error, setError] = useState(null);
@@ -308,6 +327,12 @@ export function useAction() {
       }
     },
   };
+}
+export function cartItemStockNotice(item) {
+  if (item.availableStock === 0) return "This item is unavailable. Remove it to continue.";
+  if (item.quantity > item.availableStock)
+    return `Only ${item.availableStock} available. Decrease your quantity to continue.`;
+  return null;
 }
 export const money = (n) => `${Number(n || 0).toLocaleString("en-US")}₫`;
 export const date = (s) =>

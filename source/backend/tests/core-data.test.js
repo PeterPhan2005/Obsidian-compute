@@ -131,8 +131,14 @@ test("Analytics preserves separate category IDs, snapshot renames and legacy tot
     if (table === "orders") {
       return { where: () => ({ where: () => fixtures.map((f) => f.order) }) };
     }
-    assert.equal(table, "order_items");
-    return { whereIn: () => fixtures.map((f) => f.item) };
+    assert.equal(table, "order_items as i");
+    return {
+      join: () => ({
+        where: () => ({
+          where: () => ({ select: () => fixtures.map((f) => f.item) }),
+        }),
+      }),
+    };
   });
   assert.deepEqual(output.totals, {
     ordersSold: 4,

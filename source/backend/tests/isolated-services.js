@@ -6,7 +6,8 @@ import { execFileSync } from "node:child_process";
 export function isolatedServices() {
   const project = process.env.OBSIDIAN_VERIFY_PROJECT;
   assert.match(project || "", /^obsidian-test-[a-f0-9]{32}$/);
-  assert.equal(process.env.TEST_BASE_URL, "http://localhost:8081");
+  const webPort = Number(process.env.OBSIDIAN_VERIFY_WEB_PORT ?? 8081);
+  assert.equal(process.env.TEST_BASE_URL, `http://localhost:${webPort}`);
   const dbUrl = new URL(process.env.DATABASE_URL);
   assert.equal(dbUrl.protocol, "postgres:");
   assert.equal(dbUrl.hostname, "127.0.0.1");

@@ -1,7 +1,7 @@
 # Isolated validation stack. npm run verify selects a fresh project name.
 x-test-env: &test-env
   DATABASE_URL: postgres://obsidian:local-db-password@postgres:5432/obsidian_test
-  APP_BASE_URL: http://localhost:8081
+  APP_BASE_URL: http://localhost:${OBSIDIAN_VERIFY_WEB_PORT:-8081}
   GOOGLE_CLIENT_ID: ""
   GOOGLE_CLIENT_SECRET: ""
   GOOGLE_CALLBACK_URL: ""
@@ -28,7 +28,7 @@ services:
       - "127.0.0.1:3102:3000"
   realtime:
     environment:
-      APP_BASE_URL: http://localhost:8081
+      APP_BASE_URL: http://localhost:${OBSIDIAN_VERIFY_WEB_PORT:-8081}
   worker:
     environment:
       <<: *test-env
@@ -40,7 +40,7 @@ services:
       MAIL_FROM: ""
   nginx:
     ports: !override
-      - "127.0.0.1:8081:80"
+      - "127.0.0.1:${OBSIDIAN_VERIFY_WEB_PORT:-8081}:80"
   mailpit:
     ports: !override
-      - "127.0.0.1:8026:8025"
+      - "127.0.0.1:${OBSIDIAN_VERIFY_MAILPIT_PORT:-8026}:8025"

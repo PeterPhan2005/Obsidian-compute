@@ -1,0 +1,121 @@
+.store-dialog.mini-cart[open] {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  inline-size: min(100%, 440px);
+  block-size: 100dvh;
+  max-inline-size: none;
+  max-block-size: none;
+  padding: 0;
+  border-width: 0 0 0 1px;
+  box-shadow: -14px 0 46px var(--product-shadow);
+  animation: mini-cart-slide var(--motion-disclosure) var(--motion-ease);
+}
+
+.mini-cart-header,
+.mini-cart-footer {
+  padding: 16px 20px;
+}
+
+.mini-cart-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.mini-cart-header h2 {
+  font-size: 22px;
+}
+
+.mini-cart-header .icon-button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.mini-cart-content {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px 20px;
+}
+
+.mini-cart-items {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mini-cart-items li {
+  display: grid;
+  align-items: start;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  gap: 10px;
+  padding-block-end: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.mini-cart-items li > img {
+  inline-size: 52px;
+  block-size: 52px;
+  object-fit: contain;
+  background: #e9e9e9;
+  border-radius: 4px;
+}
+
+.mini-cart-item-info {
+  overflow-wrap: anywhere;
+}
+
+.mini-cart-item-info h3,
+.mini-cart-items li > strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mini-cart-item-info p {
+  margin-block-start: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.mini-cart-item-info p.danger {
+  color: var(--error-ink);
+}
+
+.mini-cart-footer {
+  display: grid;
+  gap: 8px;
+  padding-block-end: calc(16px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+}
+
+.mini-cart-subtotal {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-weight: 600;
+  margin: 0 0 5px;
+}
+
+@keyframes mini-cart-slide {
+  from { transform: translateX(100%); }
+}
+
+@media (max-width: 640px) {
+  .store-dialog.mini-cart[open] {
+    inset: auto 0 0;
+    block-size: min(82dvh, 660px);
+    border-width: 1px 0 0;
+    border-radius: 10px 10px 0 0;
+    animation-name: mini-cart-rise;
+  }
+}
+
+@keyframes mini-cart-rise {
+  from { transform: translateY(100%); }
+}

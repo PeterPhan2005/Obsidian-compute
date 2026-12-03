@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Link,
   NavLink,
@@ -38,15 +38,25 @@ import {
 import { api, useData, useAction, money, date, queryString } from "./api";
 import {
   PageTitle,
+  Breadcrumbs,
   Field,
   ErrorBox,
   Notice,
   Loading,
-  Pagination,
   Status,
   OrderContent,
   Empty,
 } from "./ui";
+import { PagedResults } from "./navigation";
+
+function AdminDetailBreadcrumbs({ section, path, current }) {
+  return <Breadcrumbs items={[
+    { label: "Overview", to: "/admin" },
+    { label: section, to: path },
+    { label: current },
+  ]} />;
+}
+
 export function AdminLayout() {
   return (
     <main className="container page admin-page">
@@ -92,33 +102,35 @@ function Metric({ label, value, detail }) {
   );
 }
 const chartColors = [
-  "#e4e4e7",
-  "#818cf8",
-  "#71717a",
-  "#2dd4bf",
-  "#fbbf24",
-  "#fb7185",
-  "#38bdf8",
-  "#c084fc",
+  "var(--chart-series-1)",
+  "var(--chart-series-2)",
+  "var(--chart-series-3)",
+  "var(--chart-series-4)",
+  "var(--chart-series-5)",
+  "var(--chart-series-6)",
+  "var(--chart-series-7)",
+  "var(--chart-series-8)",
 ];
-function Chart({ data, keys, moneyValues = false, stacked = false }) {
+function Chart({ data, keys, moneyValues = false, stacked = false, animate }) {
   return (
     <div className="chart">
       <ResponsiveContainer width="100%" height={290}>
         <BarChart data={data}>
           <CartesianGrid
             strokeDasharray="3 3"
-            stroke="#27272a"
+            stroke="var(--chart-grid)"
             vertical={false}
           />
           <XAxis
             dataKey="bucket"
-            stroke="#71717a"
+            stroke="var(--chart-axis)"
+            tick={{ fill: "var(--subtle-ink)" }}
             fontSize={11}
             tickLine={false}
           />
           <YAxis
-            stroke="#71717a"
+            stroke="var(--chart-axis)"
+            tick={{ fill: "var(--subtle-ink)" }}
             fontSize={11}
             tickLine={false}
             allowDecimals={moneyValues}
@@ -131,9 +143,14 @@ function Chart({ data, keys, moneyValues = false, stacked = false }) {
             }
           />
           <Tooltip
+            isAnimationActive="auto"
+            animationDuration={180}
+            animationEasing="ease-out"
+            cursor={{ fill: "var(--chart-cursor)" }}
             contentStyle={{
-              background: "#18181b",
-              border: "1px solid #3f3f46",
+              color: "var(--ink)",
+              background: "var(--surface-raised)",
+              border: "1px solid var(--control-border)",
               borderRadius: 8,
               maxWidth: "min(240px, 70vw)",
               whiteSpace: "normal",
@@ -150,6 +167,9 @@ function Chart({ data, keys, moneyValues = false, stacked = false }) {
               fill={chartColors[n % chartColors.length]}
               radius={stacked ? 0 : [3, 3, 0, 0]}
               stackId={stacked ? "category" : undefined}
+              isAnimationActive={animate ? "auto" : false}
+              animationDuration={640}
+              animationEasing="ease-out"
             />
           ))}
         </BarChart>
@@ -157,29 +177,32 @@ function Chart({ data, keys, moneyValues = false, stacked = false }) {
     </div>
   );
 }
-function CategorySalesChart({ series, byCategory }) {
-  const keys = byCategory.map(({ displayName }, i) => [
-    `category${i}`,
-    displayName,
-  ]);
-  const keyByCategory = new Map(
-    byCategory.map(({ categoryKey, categoryName }, i) => [
-      categoryKey ?? categoryName,
-      keys[i][0],
-    ]),
-  );
-  const data = series.map(({ bucket, categoryUnits }) => ({
-    bucket,
-    ...Object.fromEntries(
-      categoryUnits.map(({ categoryKey, categoryName, unitsSold }) => [
-        keyByCategory.get(categoryKey ?? categoryName),
-        unitsSold,
+function CategorySalesChart({ series, byCategory, animate }) {
+  const { keys, data } = useMemo(() => {
+    const keys = byCategory.map(({ displayName }, i) => [
+      `category${i}`,
+      displayName,
+    ]);
+    const keyByCategory = new Map(
+      byCategory.map(({ categoryKey, categoryName }, i) => [
+        categoryKey ?? categoryName,
+        keys[i][0],
       ]),
-    ),
-  }));
+    );
+    const data = series.map(({ bucket, categoryUnits }) => ({
+      bucket,
+      ...Object.fromEntries(
+        categoryUnits.map(({ categoryKey, categoryName, unitsSold }) => [
+          keyByCategory.get(categoryKey ?? categoryName),
+          unitsSold,
+        ]),
+      ),
+    }));
+    return { keys, data };
+  }, [series, byCategory]);
   return (
     <>
-      <Chart data={data} keys={keys} stacked />
+      <Chart data={data} keys={keys} stacked animate={animate} />
       <ul
         className="category-chart-legend"
         role="list"
@@ -199,7 +222,7 @@ function CategorySalesChart({ series, byCategory }) {
     </>
   );
 }
-function BestSellersChart({ products }) {
+function BestSellersChart({ products, animate }) {
   if (!products.length) {
     return <p className="muted">No products sold yet.</p>;
   }
@@ -207,6 +230,7 @@ function BestSellersChart({ products }) {
   return (
     <ol
       className="bestseller-chart"
+      data-chart-enter={animate || undefined}
       role="list"
       aria-label="Units sold by product"
     >
@@ -226,6 +250,30 @@ function BestSellersChart({ products }) {
     </ol>
   );
 }
+function DashboardSkeleton({ advanced }) {
+  return (
+    <>
+      <p className="sr-only" role="status">Loading dashboard…</p>
+      <div className="metrics store-skeleton" aria-hidden="true">
+        {Array.from({ length: 4 }, (_, index) => (
+          <div className="metric dashboard-metric-skeleton" key={index}>
+            <div className="skeleton-line" />
+            <div className="skeleton-line" />
+            {advanced && <div className="skeleton-line" />}
+          </div>
+        ))}
+      </div>
+      <section className="panel store-skeleton">
+        <div className="section-heading">
+          <h3>{advanced ? "Revenue & estimated gross profit" : "Revenue this year"}</h3>
+          <span className="eyebrow">VND</span>
+        </div>
+        <div className="chart skeleton-block" aria-hidden="true" />
+      </section>
+    </>
+  );
+}
+
 export function Dashboard({ advanced = false }) {
   const [filters, setFilters] = useState(() => {
     const { year, month, day } = Object.fromEntries(
@@ -250,29 +298,47 @@ export function Dashboard({ advanced = false }) {
       groupBy: "",
     };
   });
-  const q = useData(
-    advanced
-      ? `/admin/dashboard/analytics?${queryString(filters)}`
-      : "/admin/dashboard/summary",
-  );
+  const path = advanced
+    ? `/admin/dashboard/analytics?${queryString(filters)}`
+    : "/admin/dashboard/summary";
+  const q = useData(path);
   const d = q.data?.data,
     t = d?.totals;
-  const categoryRows = d?.byCategory ?? [];
-  const categoryBreakdown = categoryRows.map((c) => ({
-    ...c,
-    displayName:
-      c.categoryId === null
-        ? `${c.categoryName} (legacy)`
-        : c.categoryId &&
-            categoryRows.some(
-              (other) =>
-                other !== c &&
-                other.categoryId &&
-                other.categoryName === c.categoryName,
-            )
-          ? `${c.categoryName} (${c.categoryId.slice(0, 8)})`
-          : c.categoryName,
-  }));
+  const [previousChart, setPreviousChart] = useState({
+    path,
+    data: d,
+    animate: true,
+  });
+  let animateCharts = previousChart.animate;
+  if (path !== previousChart.path || d !== previousChart.data) {
+    // Render changed background data directly when the dashboard selection stays the same.
+    animateCharts = path !== previousChart.path || !previousChart.data;
+    setPreviousChart({ path, data: d, animate: animateCharts });
+  }
+  const categoryRows = d?.byCategory;
+  const categoryBreakdown = useMemo(
+    () =>
+      (categoryRows ?? []).map((c) => ({
+        ...c,
+        displayName:
+          c.categoryId === null
+            ? `${c.categoryName} (legacy)`
+            : c.categoryId &&
+                categoryRows.some(
+                  (other) =>
+                    other !== c &&
+                    other.categoryId &&
+                    other.categoryName === c.categoryName,
+                )
+              ? `${c.categoryName} (${c.categoryId.slice(0, 8)})`
+              : c.categoryName,
+      })),
+    [categoryRows],
+  );
+  const categoryPerformance = useMemo(
+    () => categoryBreakdown.map((c) => ({ ...c, bucket: c.displayName })),
+    [categoryBreakdown],
+  );
   const update = (key, value) => setFilters({ ...filters, [key]: value });
   return (
     <>
@@ -377,7 +443,7 @@ export function Dashboard({ advanced = false }) {
       )}
       <ErrorBox error={q.error} />
       {q.isPending ? (
-        <Loading />
+        <DashboardSkeleton advanced={advanced} />
       ) : (
         d && (
           <>
@@ -433,6 +499,7 @@ export function Dashboard({ advanced = false }) {
                 </p>
               )}
               <Chart
+                animate={animateCharts}
                 data={advanced ? d.series : d.revenueSeries}
                 keys={
                   advanced
@@ -454,6 +521,7 @@ export function Dashboard({ advanced = false }) {
                 <div className="panel">
                   <h3>Orders, units & product variety</h3>
                   <Chart
+                    animate={animateCharts}
                     data={d.series}
                     keys={[
                       ["ordersSold", "Orders"],
@@ -476,6 +544,7 @@ export function Dashboard({ advanced = false }) {
                   <h3 id="category-sales-title">Product types sold over time</h3>
                   {categoryBreakdown.length ? (
                     <CategorySalesChart
+                      animate={animateCharts}
                       series={d.series}
                       byCategory={categoryBreakdown}
                     />
@@ -487,10 +556,8 @@ export function Dashboard({ advanced = false }) {
                   <div className="panel">
                     <h3>Performance by product type</h3>
                     <Chart
-                      data={categoryBreakdown.map((c) => ({
-                        ...c,
-                        bucket: c.displayName,
-                      }))}
+                      animate={animateCharts}
+                      data={categoryPerformance}
                       keys={[["unitsSold", "Units sold"]]}
                     />
                     <div className="table-wrap">
@@ -522,7 +589,7 @@ export function Dashboard({ advanced = false }) {
               <div className="dashboard-columns">
                 <div className="panel">
                   <h3>Best-selling products</h3>
-                  <BestSellersChart products={d.bestSellers} />
+                  <BestSellersChart products={d.bestSellers} animate={animateCharts} />
                 </div>
                 <div className="panel">
                   <h3>Order progress</h3>
@@ -570,10 +637,7 @@ export function AdminProducts() {
         }}
       />
       <ErrorBox error={q.error || action.error} />
-      {q.isPending ? (
-        <Loading />
-      ) : (
-        <>
+      <PagedResults query={q} page={page} filterKey={search} onChange={setPage}>
           <div className="table-wrap">
             <table>
               <thead>
@@ -645,9 +709,7 @@ export function AdminProducts() {
               </tbody>
             </table>
           </div>
-          <Pagination meta={q.data?.meta} onChange={setPage} />
-        </>
-      )}
+      </PagedResults>
     </>
   );
 }
@@ -728,11 +790,10 @@ export function ProductForm() {
   if (id && q.error) return <ErrorBox error={q.error} />;
   return (
     <>
+      {id && <AdminDetailBreadcrumbs section="Products" path="/admin/products" current="Edit product" />}
       <div className="section-heading">
         <h2>{id ? "Edit product" : "Create a product"}</h2>
-        <Link className="text-link" to="/admin/products">
-          All products
-        </Link>
+        {!id && <Link className="text-link" to="/admin/products">All products</Link>}
       </div>
       <ErrorBox error={q.error} />
       <form
@@ -1160,10 +1221,12 @@ export function Users() {
         </Field>
       </div>
       <ErrorBox error={q.error} />
-      {q.isPending ? (
-        <Loading />
-      ) : (
-        <>
+      <PagedResults
+        query={q}
+        page={page}
+        filterKey={queryString({ q: search, isBanned: banned })}
+        onChange={setPage}
+      >
           <div className="table-wrap">
             <table>
               <thead>
@@ -1197,9 +1260,7 @@ export function Users() {
               </tbody>
             </table>
           </div>
-          <Pagination meta={q.data?.meta} onChange={setPage} />
-        </>
-      )}
+      </PagedResults>
     </>
   );
 }
@@ -1211,6 +1272,7 @@ export function UserDetail() {
   const u = q.data?.data;
   return (
     <>
+      <AdminDetailBreadcrumbs section="Customers" path="/admin/users" current="Customer details" />
       <ErrorBox error={q.error || action.error} />
       {q.isPending ? (
         <Loading />
@@ -1229,6 +1291,7 @@ export function UserDetail() {
               className="panel narrow"
               onSubmit={async (e) => {
                 e.preventDefault();
+                setSaved(false);
                 if (
                   await action.run(() =>
                     api(`/admin/users/${id}`, {
@@ -1295,10 +1358,15 @@ export function AdminOrders() {
     [from, setFrom] = useState(""),
     [to, setTo] = useState(""),
     [status, setStatus] = useState("");
-  const q = useData(
-    `/admin/orders?${queryString({ page, timeRange: range, from: range === "custom" ? from : undefined, to: range === "custom" ? to : undefined, status })}`,
-    { enabled: range !== "custom" || !!(from && to) },
-  );
+  const resultFilters = {
+    timeRange: range,
+    from: range === "custom" ? from : undefined,
+    to: range === "custom" ? to : undefined,
+    status,
+  };
+  const q = useData(`/admin/orders?${queryString({ page, ...resultFilters })}`, {
+    enabled: range !== "custom" || !!(from && to),
+  });
   return (
     <>
       <h2>Orders</h2>
@@ -1357,10 +1425,12 @@ export function AdminOrders() {
         </Field>
       </div>
       <ErrorBox error={q.error} />
-      {q.isFetching ? (
-        <Loading />
-      ) : (
-        <>
+      <PagedResults
+        query={q}
+        page={page}
+        filterKey={queryString(resultFilters)}
+        onChange={setPage}
+      >
           <div className="table-wrap">
             <table>
               <thead>
@@ -1404,9 +1474,7 @@ export function AdminOrders() {
               </tbody>
             </table>
           </div>
-          <Pagination meta={q.data?.meta} onChange={setPage} />
-        </>
-      )}
+      </PagedResults>
     </>
   );
 }
@@ -1422,6 +1490,7 @@ export function AdminOrderDetail() {
     ];
   return (
     <>
+      <AdminDetailBreadcrumbs section="Orders" path="/admin/orders" current="Order details" />
       <ErrorBox error={q.error || action.error} />
       {q.isPending ? (
         <Loading />
@@ -1481,10 +1550,7 @@ export function Coupons() {
       </div>
       <p className="muted">Five characters. A little more possibility.</p>
       <ErrorBox error={q.error} />
-      {q.isPending ? (
-        <Loading />
-      ) : (
-        <>
+      <PagedResults query={q} page={page} onChange={setPage}>
           <div className="table-wrap">
             <table>
               <thead>
@@ -1522,9 +1588,7 @@ export function Coupons() {
               </tbody>
             </table>
           </div>
-          <Pagination meta={q.data?.meta} onChange={setPage} />
-        </>
-      )}
+      </PagedResults>
     </>
   );
 }
@@ -1597,6 +1661,7 @@ export function CouponDetail() {
     c = q.data?.data;
   return (
     <>
+      <AdminDetailBreadcrumbs section="Discount codes" path="/admin/coupons" current="Discount code details" />
       <ErrorBox error={q.error} />
       {q.isPending ? (
         <Loading />

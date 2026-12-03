@@ -4,6 +4,11 @@
 
 Page 6 of `NodeJS Final Project.pdf` requires Elasticsearch integration to support fast and relevant product search. Batch 07 integrated Elasticsearch into storefront keyword search. Catalog queries without a keyword and Admin search continue to use PostgreSQL.
 
+The architecture and release commands below describe the published checkpoint
+`068bb1e`. In the enhanced source, use `products-v2/_count` for the active
+alias. Both Elasticsearch and its PostgreSQL fallback use normalized
+word-prefix matching, with backend-specific relevance ordering.
+
 ## Architecture and synchronization
 
 ```mermaid

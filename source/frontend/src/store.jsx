@@ -1,4 +1,11 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   Link,
   useLocation,
@@ -11,7 +18,6 @@ import { io } from "socket.io-client";
 import {
   ArrowRight,
   ArrowUpRight,
-  ChevronRight,
   SlidersHorizontal,
   Star,
   Plus,
@@ -30,9 +36,12 @@ import {
 } from "lucide-react";
 import {
   api,
+  cartItemStockNotice,
   useData,
   useAction,
   useScopedQuery,
+  productDetailPath,
+  useProductDetail,
   isAuthorizationError,
   money,
   queryString,
@@ -43,8 +52,10 @@ import {
   ErrorBox,
   Empty,
   PageTitle,
+  Breadcrumbs,
   ProductGrid,
-  Pagination,
+  ProductGridSkeleton,
+  ProductDetailSkeleton,
   Field,
   AddressFields,
   Totals,
@@ -52,8 +63,21 @@ import {
   Notice,
   useSession,
 } from "./ui";
+import {
+  hasCatalogPosition,
+  isSameTabClick,
+  PagedResults,
+  rememberCatalogPosition,
+  useCatalogReturn,
+} from "./navigation";
 import "./catalog-tags.css";
+import { ProductGallery } from "./product-gallery";
+import { SearchAutocomplete } from "./search-autocomplete";
+import { MobilePurchaseBar, useMobilePurchaseBar } from "./product-purchase";
 import { Recommendations } from "./recommendations";
+
+export const CartAddFeedbackContext = React.createContext(null);
+const maxCartItemQuantity = 999;
 
 function useStoreMetadata(title, description) {
   useEffect(() => {
@@ -69,15 +93,22 @@ function useStoreMetadata(title, description) {
   }, [title, description]);
 }
 
+const homeQuery = {
+  queryKey: ["/home"],
+  queryFn: ({ signal }) => api("/home", { signal }),
+};
+
 function HomeSection({ section }) {
   const [page, setPage] = useState(1);
-  const q = useData(
+  const client = useQueryClient();
+  const laterPage = useData(
     `/home/sections/${encodeURIComponent(section.key)}/products?page=${page}&pageSize=8`,
-    {
-      initialData:
-        page === 1 ? { data: section.products, meta: section.meta } : undefined,
-    },
+    { enabled: page > 1 },
   );
+  // The Home response already contains a consistent snapshot of every first page.
+  const q = page === 1
+    ? { data: { data: section.products, meta: section.meta } }
+    : laterPage;
   return (
     <section className="collection-section">
       <div className="section-heading">
@@ -99,19 +130,23 @@ function HomeSection({ section }) {
         </Link>
       </div>
       <ErrorBox error={q.error} />
-      {q.data ? (
-        <>
-          <ProductGrid products={q.data.data} />
-          <Pagination meta={q.data.meta} onChange={setPage} />
-        </>
-      ) : (
-        <Loading />
-      )}
+      <PagedResults
+        query={q}
+        page={page}
+        filterKey={section.key}
+        onChange={(next) => {
+          setPage(next);
+          if (next === 1) void client.prefetchQuery(homeQuery);
+        }}
+        placeholder={<ProductGridSkeleton count={8} />}
+      >
+        {q.data && <ProductGrid products={q.data.data} />}
+      </PagedResults>
     </section>
   );
 }
 export function Home() {
-  const q = useData("/home");
+  const q = useScopedQuery(homeQuery, false);
   return (
     <main>
       <div className="container">
@@ -202,7 +237,9 @@ export function Home() {
         </section>
         <ErrorBox error={q.error} />
         {q.isPending ? (
-          <Loading />
+          <section className="collection-section">
+            <ProductGridSkeleton count={8} />
+          </section>
         ) : (
           q.data?.data.sections.map((s) => (
             <HomeSection key={s.key} section={s} />
@@ -223,26 +260,101 @@ export function Home() {
     </main>
   );
 }
+function catalogSearchScope(params) {
+  const filters = new URLSearchParams(params);
+  filters.delete("q");
+  filters.delete("page");
+  filters.sort();
+  return filters.toString();
+}
+
 export function Catalog() {
   const [params, setParams] = useSearchParams(),
-    [filtersOpen, setFiltersOpen] = useState(false);
-  const q = useData(`/products?${params}`),
+    [filtersOpen, setFiltersOpen] = useState(false),
+    [searchReset, setSearchReset] = useState(0),
+    [searchPreview, setSearchPreview] = useState(null);
+  const { key: locationKey } = useLocation();
+  const navigate = useNavigate();
+  const savedScroll = useCatalogReturn();
+  const keyword = params.get("q") || "";
+  const resultParams = new URLSearchParams(params);
+  if (searchPreview?.locationKey === locationKey && searchPreview.term !== keyword) {
+    resultParams.set("q", searchPreview.term);
+    resultParams.delete("page");
+  }
+  const resultTerm = resultParams.get("q") || "";
+  const searchScope = catalogSearchScope(resultParams);
+  const q = useData(`/products?${resultParams}`, {
+    placeholderData: (previous, previousQuery) => {
+      if (!previousQuery) return;
+      const previousParams = new URLSearchParams(previousQuery.queryKey[0].split("?")[1]);
+      if (previousParams.get("q") !== resultParams.get("q") &&
+          catalogSearchScope(previousParams) === searchScope) {
+        return previous;
+      }
+    },
+  }),
     cats = useData("/categories"),
     brands = useData("/brands"),
     tags = useData("/tags");
+  const filtersButton = useRef(null);
+  const filtersPanel = useRef(null);
+  const searchInput = useRef(null);
+  const catalogLayout = useRef(null);
+  const restoredLocation = useRef(null);
+  useLayoutEffect(() => {
+    if (savedScroll === null || q.isPending || q.isFetching || q.isPlaceholderData || restoredLocation.current === locationKey)
+      return;
+    restoredLocation.current = locationKey;
+    const meta = q.data?.meta;
+    if (meta && meta.page > meta.totalPages) {
+      const validParams = new URLSearchParams(params);
+      if (meta.totalPages === 1) validParams.delete("page");
+      else validParams.set("page", String(meta.totalPages));
+      window.scrollTo({ top: 0, behavior: "instant" });
+      setParams(validParams, { replace: true });
+      return;
+    }
+    if (q.data?.data.length) {
+      const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+      window.scrollTo({ top: Math.min(savedScroll, Math.max(0, maxScroll)), behavior: "instant" });
+    }
+  }, [savedScroll, locationKey, params, q.data, q.isPending, q.isFetching, q.isPlaceholderData, setParams]);
+
+  const closeFilters = useCallback(() => {
+    if (filtersPanel.current?.contains(document.activeElement))
+      filtersButton.current?.focus();
+    setFiltersOpen(false);
+  }, []);
+  const resultFilters = new URLSearchParams(resultParams);
+  resultFilters.delete("page");
+  resultFilters.sort();
   const tag = params.get("tag") || "";
-  const keyword = params.get("q") || "";
   const sort =
     params.get("sort") ||
     (params.get("collection") === "best_sellers"
       ? "best_selling"
-      : keyword
+      : resultTerm
         ? "relevance"
         : "newest");
-  const category = cats.data?.data.find(
-    (item) => item.slug === params.get("category"),
-  )?.name;
+  const categorySlug = params.get("category") || "";
+  const category = cats.data?.data.find((item) => item.slug === categorySlug)?.name;
+  const brand = params.get("brand") || "";
+  const minPrice = params.get("minPrice") || "";
+  const maxPrice = params.get("maxPrice") || "";
+  const rating = params.get("ratingMin") || "";
   const collection = category || "Computers & Components";
+  const price = (value) => Number.isFinite(Number(value)) ? money(value) : value;
+  const priceRange = minPrice && maxPrice
+    ? `${price(minPrice)} – ${price(maxPrice)}`
+    : minPrice ? `From ${price(minPrice)}` : maxPrice ? `Up to ${price(maxPrice)}` : "";
+  const appliedFilters = [
+    { keys: ["category"], label: "Category", value: category || categorySlug },
+    { keys: ["tag"], label: "Tag", value: tag },
+    { keys: ["brand"], label: "Brand", value: brand },
+    { keys: ["minPrice", "maxPrice"], label: "Price range", value: priceRange },
+    { keys: ["ratingMin"], label: "Customer rating", value: rating && `${rating} stars & above` },
+  ].filter(({ value }) => value);
   useStoreMetadata(
     tag ? `${collection} tagged “${tag}”` : collection,
     tag
@@ -251,25 +363,39 @@ export function Catalog() {
   );
   useEffect(() => {
     const onEscape = (e) => {
-      if (e.key === "Escape") setFiltersOpen(false);
+      if (e.key === "Escape" && filtersOpen) closeFilters();
     };
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
-  }, []);
+  }, [closeFilters, filtersOpen]);
   const change = (k, v) => {
-    const p = new URLSearchParams(params);
+    const p = new URLSearchParams(resultParams);
     if (v) p.set(k, v);
     else p.delete(k);
     if (k !== "page") p.delete("page");
     setParams(p);
   };
+  const resetFilters = () => {
+    setSearchReset((reset) => reset + 1);
+    setSearchPreview(null);
+    setParams({});
+  };
+  function removeFilter(keys, event) {
+    const chip = event.currentTarget.parentElement;
+    const sibling = chip.nextElementSibling || chip.previousElementSibling;
+    (sibling?.querySelector("button") || searchInput.current)?.focus({ preventScroll: true });
+    const next = new URLSearchParams(resultParams);
+    keys.forEach((key) => next.delete(key));
+    next.delete("page");
+    setParams(next);
+  }
   return (
-    <main className="container page">
-      <div className="breadcrumb">
-        <Link to="/">Home</Link>
-        <ChevronRight size={13} />
-        <span>The collection</span>
-      </div>
+    <main className="container page catalog-page">
+      <Breadcrumbs items={[
+        { label: "Home", to: "/" },
+        { label: "Collection", to: category ? "/products" : undefined },
+        ...(category ? [{ label: category }] : []),
+      ]} />
       <PageTitle
         eyebrow="THOUGHTFULLY SELECTED"
         title="Find your next upgrade."
@@ -278,19 +404,35 @@ export function Catalog() {
       </PageTitle>
       <Recommendations categories={cats.data?.data ?? []} />
       <div className="catalog-toolbar">
-        <div className="catalog-search">
-          <input
-            aria-label="Search collection"
-            placeholder="Search the collection…"
-            value={keyword}
-            onChange={(e) => change("q", e.target.value)}
-          />
-        </div>
+        <SearchAutocomplete
+          className="catalog-search"
+          label="Search collection"
+          placeholder="Search the collection…"
+          inputRef={searchInput}
+          value={keyword}
+          resultTerm={resultTerm}
+          results={q}
+          resetKey={searchReset}
+          navigationKey={locationKey}
+          onSearch={(term, preview) => {
+            if (preview) {
+              setSearchPreview({ locationKey, term });
+            } else {
+              setSearchPreview(null);
+              if (term !== keyword) change("q", term);
+            }
+          }}
+          onSuggestion={(product) => {
+            rememberCatalogPosition(locationKey);
+            navigate(productDetailPath(product.slug), { state: { catalogOrigin: locationKey } });
+          }}
+        />
         <span className="result-count">
           {q.data?.meta.totalItems ?? "…"} products
         </span>
         <button
           className="button secondary filter-toggle"
+          ref={filtersButton}
           aria-expanded={filtersOpen}
           aria-controls="catalog-filters"
           onClick={() => setFiltersOpen(!filtersOpen)}
@@ -300,11 +442,11 @@ export function Catalog() {
         </button>
         <select
           aria-label="Sort products"
-          value={sort === "relevance" && !keyword ? "newest" : sort}
+          value={sort === "relevance" && !resultTerm ? "newest" : sort}
           onChange={(e) => change("sort", e.target.value)}
         >
           <option value="newest">Newest arrivals</option>
-          {keyword && <option value="relevance">Relevance</option>}
+          {resultTerm && <option value="relevance">Relevance</option>}
           <option value="best_selling">Best selling</option>
           <option value="name_asc">Name: A–Z</option>
           <option value="name_desc">Name: Z–A</option>
@@ -312,9 +454,10 @@ export function Catalog() {
           <option value="price_desc">Price: high to low</option>
         </select>
       </div>
-      <div className="catalog-layout">
+      <div className="catalog-layout" ref={catalogLayout}>
         <aside
           id="catalog-filters"
+          ref={filtersPanel}
           className={`filters ${filtersOpen ? "filters-open" : ""}`}
         >
           <div className="section-heading">
@@ -322,17 +465,18 @@ export function Catalog() {
             <button
               className="icon-button mobile-menu"
               aria-label="Close filters"
-              onClick={() => setFiltersOpen(false)}
+              onClick={closeFilters}
             >
               <X size={18} />
             </button>
           </div>
-          <Field label="Category">
+          <Field label="Category" hint={cats.isPending ? "Loading categories…" : undefined}>
             <select
-              value={params.get("category") || ""}
+              value={categorySlug}
               onChange={(e) => change("category", e.target.value)}
             >
               <option value="">All categories</option>
+              {categorySlug && !category && <option value={categorySlug}>{categorySlug}</option>}
               {cats.data?.data.map((c) => (
                 <option key={c.id} value={c.slug}>
                   {c.name}
@@ -340,7 +484,8 @@ export function Catalog() {
               ))}
             </select>
           </Field>
-          <Field label="Tag">
+          <ErrorBox error={cats.error} />
+          <Field label="Tag" hint={tags.isPending ? "Loading tags…" : undefined}>
             <select value={tag} onChange={(e) => change("tag", e.target.value)}>
               <option value="">All tags</option>
               {tag && !tags.data?.data.includes(tag) && (
@@ -354,24 +499,28 @@ export function Catalog() {
             </select>
           </Field>
           <ErrorBox error={tags.error} />
-          <Field label="Brand">
+          <Field label="Brand" hint={brands.isPending ? "Loading brands…" : undefined}>
             <select
-              value={params.get("brand") || ""}
+              value={brand}
               onChange={(e) => change("brand", e.target.value)}
             >
               <option value="">All brands</option>
+              {brand && !brands.data?.data.some((item) => item.name === brand) && (
+                <option value={brand}>{brand}</option>
+              )}
               {brands.data?.data.map((b) => (
                 <option key={b.name}>{b.name}</option>
               ))}
             </select>
           </Field>
+          <ErrorBox error={brands.error} />
           <div className="filter-group">
             <span>Price range (VND)</span>
             <Field
               label="Minimum"
               type="number"
               min="0"
-              value={params.get("minPrice") || ""}
+              value={minPrice}
               placeholder="0"
               onChange={(e) => change("minPrice", e.target.value)}
             />
@@ -379,14 +528,14 @@ export function Catalog() {
               label="Maximum"
               type="number"
               min="0"
-              value={params.get("maxPrice") || ""}
+              value={maxPrice}
               placeholder="No limit"
               onChange={(e) => change("maxPrice", e.target.value)}
             />
           </div>
           <Field label="Customer rating">
             <select
-              value={params.get("ratingMin") || ""}
+              value={rating}
               onChange={(e) => change("ratingMin", e.target.value)}
             >
               <option value="">All ratings</option>
@@ -397,7 +546,7 @@ export function Catalog() {
               ))}
             </select>
           </Field>
-          <button className="text-link" onClick={() => setParams({})}>
+          <button className="text-link" onClick={resetFilters}>
             Reset filters <RefreshCw size={13} />
           </button>
           <div className="filter-note">
@@ -411,81 +560,187 @@ export function Catalog() {
           </div>
         </aside>
         <section className="catalog-results">
-          {tag && (
-            <div className="catalog-tag-filter">
-              <span>Tag: {tag}</span>
-              <button className="text-link" onClick={() => change("tag", "")}>
-                Clear tag <X size={14} aria-hidden="true" />
+          {appliedFilters.length > 0 && (
+            <section className="applied-filters" aria-label="Applied filters">
+              <ul>
+                {appliedFilters.map(({ keys, label, value }) => (
+                  <li key={keys[0]}>
+                    <button
+                      type="button"
+                      className="filter-chip"
+                      aria-label={`Clear ${label.toLowerCase()}: ${value}`}
+                      onClick={(event) => removeFilter(keys, event)}
+                    >
+                      <span>{label}: {value}</span>
+                      <X size={14} aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <button className="text-link clear-filters" type="button" onClick={() => {
+                searchInput.current?.focus({ preventScroll: true });
+                resetFilters();
+              }}>
+                Clear all
               </button>
-            </div>
+            </section>
           )}
           <ErrorBox error={q.error} />
-          {q.isPending ? (
-            <Loading />
-          ) : q.data?.data.length ? (
-            <>
-              <ProductGrid products={q.data.data} />
-              <Pagination
-                meta={q.data.meta}
-                onChange={(p) => change("page", String(p))}
+          <PagedResults
+            query={q}
+            page={Number(resultParams.get("page")) || 1}
+            filterKey={resultFilters.toString()}
+            onChange={(p) => change("page", String(p))}
+            pageScrollTarget={catalogLayout}
+            placeholder={<ProductGridSkeleton count={12} />}
+          >
+            {q.data?.data.length ? (
+              <ProductGrid
+                products={q.data.data}
+                linkState={{ catalogOrigin: locationKey }}
+                onProductOpen={(event) => {
+                  if (isSameTabClick(event)) rememberCatalogPosition(locationKey);
+                }}
               />
-            </>
-          ) : (
-            <>
+            ) : q.data ? (
               <Empty title="No products found">
                 Try another search or clear a filter.
               </Empty>
-              <Pagination
-                meta={q.data?.meta}
-                onChange={(p) => change("page", String(p))}
-              />
-            </>
-          )}
+            ) : null}
+          </PagedResults>
         </section>
       </div>
     </main>
   );
 }
+function ProductSpecifications({ product, variant }) {
+  const attributes = Object.entries(variant.attributes ?? {}).filter(
+    ([, value]) => typeof value === "string" && value.trim(),
+  );
+  return (
+    <section className="specification" aria-label="Product specifications">
+      <h2>Selected configuration</h2>
+      {attributes.length > 0 && (
+        <dl className="variant-specifications">
+          {attributes.map(([label, value]) => (
+            <div key={label}>
+              <dt>{label.trim() || "Configuration detail"}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <small>SKU: {variant.sku}</small>
+      {product.descriptionLines.length > 0 && (
+        <>
+          <h3>The details</h3>
+          <ul>
+            {product.descriptionLines.map((line, index) => (
+              <li key={index}>{line}</li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+function ProductRating({ slug, canRate }) {
+  const [stars, setStars] = useState(0);
+  const action = useAction();
+  return (
+    <div className="rate-product">
+      <h3>Rate this product</h3>
+      {canRate ? (
+        <>
+          <div className="star-picker">
+            {[1, 2, 3, 4, 5].map((n) => (
+              <button
+                key={n}
+                aria-label={`Rate ${n} stars`}
+                aria-pressed={n === stars}
+                className={n <= stars ? "chosen" : ""}
+                disabled={action.pending}
+                onClick={async () => {
+                  const saved = await action.run(() =>
+                    api(`/products/${slug}/rating`, {
+                      method: "PUT",
+                      body: { stars: n },
+                    }),
+                  );
+                  if (saved) setStars(n);
+                }}
+              >
+                <Star size={25} />
+              </button>
+            ))}
+          </div>
+          <ErrorBox error={action.error} />
+          {stars > 0 && <small role="status">Your {stars}-star rating is saved.</small>}
+        </>
+      ) : (
+        <Link className="text-link" to="/login">
+          Sign in to rate <ArrowRight size={14} />
+        </Link>
+      )}
+    </div>
+  );
+}
+
 export function ProductDetail() {
+  const navigate = useNavigate();
+  const catalogOrigin = useLocation().state?.catalogOrigin;
+  const collectionCrumb = {
+    label: "Collection",
+    to: "/products",
+    onClick: (event) => {
+      if (isSameTabClick(event) && hasCatalogPosition(catalogOrigin)) {
+        event.preventDefault();
+        navigate(-1);
+      }
+    },
+  };
   const { slug } = useParams(),
-    path = `/products/${slug}`,
-    q = useData(path, {
-      queryFn: async ({ signal }) => {
-        try {
-          return await api(path, { signal });
-        } catch (error) {
-          if (error.status === 404) return { data: null };
-          throw error;
-        }
-      },
-    }),
+    path = productDetailPath(slug),
+    q = useProductDetail(slug),
     [selected, setSelected] = useState(null),
-    [image, setImage] = useState(0),
     [quantity, setQuantity] = useState(1),
     [commentPage, setCommentPage] = useState(1),
-    [added, setAdded] = useState(false),
-    [stars, setStars] = useState(0);
+    [confirmation, setConfirmation] = useState(null);
   const p = q.data?.data;
   const unavailable = p === null;
+  const { sticky, slotRef, actionRef } = useMobilePurchaseBar(p?.id);
+  const addInFlight = useRef(false);
+  const submittedAttempt = useRef(null);
+  const quantityErrorId = React.useId();
   const comments = useData(`/products/${slug}/comments?page=${commentPage}`, {
       enabled: !!p?.id,
     }),
     action = useAction(),
     commentAction = useAction(),
-    ratingAction = useAction(),
     client = useQueryClient(),
     { user, cacheScope } = useSession();
+  const reportCartAddition = useContext(CartAddFeedbackContext);
+  const addFeedbackTimer = useRef(null);
+  const feedbackAnimationAttempt = useRef(null);
+  const addAttempt = useRef(0);
   useStoreMetadata(
     p?.name || (unavailable ? "Product unavailable" : "Product details"),
     p?.shortDescription || "Explore products from Obsidian Compute.",
   );
   useEffect(() => {
     setSelected(null);
-    setImage(0);
     setQuantity(1);
-    setAdded(false);
+    setConfirmation(null);
     setCommentPage(1);
   }, [slug]);
+  useLayoutEffect(
+    () => () => {
+      ++addAttempt.current;
+      clearTimeout(addFeedbackTimer.current);
+    },
+    [slug],
+  );
   useEffect(() => {
     if (!p?.id) return;
     const socket = io({ transports: ["websocket"] });
@@ -516,10 +771,20 @@ export function ProductDetail() {
       socket.disconnect();
     };
   }, [p?.id, path, slug, client]);
-  if (q.isPending) return <Loading />;
+  if (q.isPending)
+    return (
+      <ProductDetailSkeleton
+        breadcrumbs={[
+          { label: "Home", to: "/" }, collectionCrumb, { label: "Product details" },
+        ]}
+      />
+    );
   if (unavailable)
     return (
       <main className="container page">
+        <Breadcrumbs items={[
+          { label: "Home", to: "/" }, collectionCrumb, { label: "Product unavailable" },
+        ]} />
         <Empty title="Product unavailable">
           This product is no longer available.
         </Empty>
@@ -528,6 +793,9 @@ export function ProductDetail() {
   if (!p)
     return (
       <main className="container page">
+        <Breadcrumbs items={[
+          { label: "Home", to: "/" }, collectionCrumb, { label: "Product details" },
+        ]} />
         <ErrorBox error={q.error} />
       </main>
     );
@@ -535,17 +803,107 @@ export function ProductDetail() {
     p.variants.find((v) => v.id === selected) ||
     p.variants.find((v) => v.isAvailable) ||
     p.variants[0];
+  const showConfirmation =
+    confirmation?.visible && !action.pending && v.isAvailable;
+  const addLabel = action.pending
+    ? "Adding…"
+    : showConfirmation
+      ? "Added to your bag"
+      : "Add to bag";
+  const maxAddQuantity = Math.min(v.stock, maxCartItemQuantity);
+  const quantityError = v.isAvailable && (
+    !Number.isSafeInteger(quantity) || quantity < 1 || quantity > maxAddQuantity
+  ) ? `Choose a whole quantity from 1 to ${maxAddQuantity}.` : null;
+  const addDisabled = !cacheScope || !v.isAvailable || action.pending ||
+    user?.role === "ADMIN" || Boolean(quantityError);
+  function resetAddFeedback() {
+    ++addAttempt.current;
+    clearTimeout(addFeedbackTimer.current);
+    setConfirmation(null);
+  }
+  function updateQuantity(value) {
+    setQuantity(value);
+    resetAddFeedback();
+  }
+  function hideConfirmationAfter(attempt, duration) {
+    clearTimeout(addFeedbackTimer.current);
+    addFeedbackTimer.current = setTimeout(() => {
+      if (attempt === addAttempt.current)
+        setConfirmation({ attempt, visible: false });
+    }, duration);
+  }
+  async function addToCart() {
+    if (addInFlight.current || addDisabled) return;
+    addInFlight.current = true;
+    resetAddFeedback();
+    const attempt = addAttempt.current;
+    submittedAttempt.current = attempt;
+    let result;
+    try {
+      result = await action.run(() =>
+        api("/cart/items", {
+          method: "POST",
+          body: { variantId: v.id, quantity },
+        }),
+      );
+    } finally {
+      addInFlight.current = false;
+    }
+    const itemCount = result?.data?.itemCount;
+    if (!Number.isSafeInteger(itemCount) || itemCount <= 0) return;
+
+    reportCartAddition?.({
+      scope: cacheScope,
+      itemCount,
+      time: performance.now(),
+    });
+    if (attempt !== addAttempt.current) return;
+    setConfirmation({ attempt, visible: true });
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    hideConfirmationAfter(attempt, reduced || document.hidden ? 1350 : 3500);
+  }
+
+  const purchaseButton = (
+    <button
+      ref={actionRef}
+      className={`button add-to-bag${showConfirmation ? " add-confirmed" : ""}`}
+      aria-label={addLabel}
+      aria-describedby={quantityError ? quantityErrorId : undefined}
+      disabled={addDisabled}
+      onClick={addToCart}
+    >
+      <span className="add-to-bag-default" aria-hidden="true">
+        {action.pending ? "Adding…" : "Add to bag"} <ShoppingBag size={18} />
+      </span>
+      <span
+        className="add-to-bag-success"
+        aria-hidden="true"
+        onAnimationStart={(event) => {
+          const attempt = confirmation?.attempt;
+          if (event.animationName !== "add-check-enter" || !confirmation?.visible ||
+              feedbackAnimationAttempt.current === attempt) return;
+          feedbackAnimationAttempt.current = attempt;
+          hideConfirmationAfter(attempt, 1350);
+        }}
+      >
+        Added to your bag <Check key={confirmation?.attempt} size={18} />
+      </span>
+    </button>
+  );
+  const purchaseFeedback = (
+    <>
+      {quantityError && <p className="purchase-quantity-error" id={quantityErrorId}>{quantityError}</p>}
+      <ErrorBox error={submittedAttempt.current === addAttempt.current ? action.error : null} />
+    </>
+  );
   return (
-    <main className="container page">
-      <div className="breadcrumb">
-        <Link to="/products">Collection</Link>
-        <ChevronRight size={13} />
-        <Link to={`/products?category=${p.category.slug}`}>
-          {p.category.name}
-        </Link>
-        <ChevronRight size={13} />
-        <span>{p.name}</span>
-      </div>
+    <main className="container page product-page">
+      <Breadcrumbs items={[
+        { label: "Home", to: "/" },
+        collectionCrumb,
+        { label: p.category.name, to: `/products?${queryString({ category: p.category.slug })}` },
+        { label: p.name },
+      ]} />
       {q.isError && (
         <ErrorBox
           error={{
@@ -555,35 +913,10 @@ export function ProductDetail() {
         />
       )}
       <div className="product-detail">
-        <div className="gallery">
-          <div className="main-product-image">
-            <img
-              src={p.images[image]}
-              alt={p.imageDetails[image]?.alt || p.name}
-            />
-            <span className="gallery-index">
-              {String(image + 1).padStart(2, "0")} /{" "}
-              {String(p.images.length).padStart(2, "0")}
-            </span>
-          </div>
-          <div className="thumbnails">
-            {p.images.map((src, n) => (
-              <button
-                key={src}
-                className={n === image ? "active" : ""}
-                aria-label={`View product image ${n + 1}`}
-                onClick={() => setImage(n)}
-              >
-                <img
-                  src={src}
-                  alt={
-                    p.imageDetails[n]?.alt || `${p.name} illustration ${n + 1}`
-                  }
-                />
-              </button>
-            ))}
-          </div>
-        </div>
+        <ProductGallery
+          key={`${p.id}:${JSON.stringify(p.images)}`}
+          product={p}
+        />
         <div className="product-description">
           <span className="eyebrow">
             {p.brand} / {p.category.name}
@@ -613,7 +946,7 @@ export function ProductDetail() {
                 onClick={() => {
                   setSelected(item.id);
                   setQuantity(1);
-                  setAdded(false);
+                  resetAddFeedback();
                 }}
               >
                 <span>
@@ -642,53 +975,48 @@ export function ProductDetail() {
               <button
                 aria-label="Decrease quantity"
                 disabled={quantity <= 1}
-                onClick={() => setQuantity(quantity - 1)}
+                onClick={() => updateQuantity(quantity - 1)}
               >
                 <Minus size={15} />
               </button>
               <input
                 aria-label="Quantity"
+                aria-invalid={Boolean(quantityError)}
+                aria-describedby={quantityError ? quantityErrorId : undefined}
                 type="number"
                 min="1"
-                max={v.stock}
+                max={maxAddQuantity}
                 value={quantity}
                 onChange={(e) =>
-                  setQuantity(Math.max(1, Number(e.target.value)))
+                  updateQuantity(Math.max(1, Number(e.target.value)))
                 }
               />
               <button
                 aria-label="Increase quantity"
-                disabled={quantity >= v.stock}
-                onClick={() => setQuantity(quantity + 1)}
+                disabled={quantity >= maxAddQuantity}
+                onClick={() => updateQuantity(quantity + 1)}
               >
                 <Plus size={15} />
               </button>
             </div>
-            <button
-              className="button"
-              disabled={
-                !cacheScope || !v.isAvailable || action.pending || user?.role === "ADMIN"
-              }
-              onClick={async () => {
-                const r = await action.run(() =>
-                  api("/cart/items", {
-                    method: "POST",
-                    body: { variantId: v.id, quantity },
-                  }),
-                );
-                if (r) setAdded(true);
-              }}
-            >
-              {action.pending
-                ? "Adding…"
-                : added
-                  ? "Added to your bag"
-                  : "Add to bag"}
-              {added ? <Check size={18} /> : <ShoppingBag size={18} />}
-            </button>
+            <div className="buy-action-slot" ref={slotRef}>
+              {!sticky && purchaseButton}
+            </div>
           </div>
-          <ErrorBox error={action.error} />
-          {added && (
+          <span className="sr-only" role="status">
+            {showConfirmation && (
+              <span key={confirmation.attempt}>Added to your bag</span>
+            )}
+          </span>
+          {sticky ? (
+            <MobilePurchaseBar
+              variant={v}
+              quantity={quantity}
+              action={purchaseButton}
+              feedback={purchaseFeedback}
+            />
+          ) : purchaseFeedback}
+          {confirmation && (
             <Link className="text-link" to="/cart">
               View your bag <ArrowRight size={15} />
             </Link>
@@ -703,15 +1031,7 @@ export function ProductDetail() {
               Earn points with every order
             </span>
           </div>
-          <div className="specification">
-            <h3>The details</h3>
-            <ul>
-              {p.descriptionLines.map((s, n) => (
-                <li key={n}>{s}</li>
-              ))}
-            </ul>
-            <small>SKU: {v.sku}</small>
-          </div>
+          <ProductSpecifications product={p} variant={v} />
         </div>
       </div>
       <section id="reviews" className="reviews">
@@ -725,22 +1045,28 @@ export function ProductDetail() {
         <div className="review-layout">
           <div>
             <ErrorBox error={comments.error} />
-            {comments.data?.data.map((c) => (
-              <article className="comment" key={c.id}>
-                <div className="avatar">{c.authorName[0]?.toUpperCase()}</div>
-                <div>
-                  <strong>{c.authorName}</strong>
-                  <time>
-                    {new Date(c.createdAt).toLocaleDateString("en-GB")}
-                  </time>
-                  <p>{c.body}</p>
-                </div>
-              </article>
-            ))}
-            {comments.data?.data.length === 0 && (
-              <p className="muted">Be the first to share your thoughts.</p>
-            )}
-            <Pagination meta={comments.data?.meta} onChange={setCommentPage} />
+            <PagedResults
+              query={comments}
+              page={commentPage}
+              filterKey={slug}
+              onChange={setCommentPage}
+            >
+              {comments.data?.data.map((c) => (
+                <article className="comment" key={c.id}>
+                  <div className="avatar">{c.authorName[0]?.toUpperCase()}</div>
+                  <div>
+                    <strong>{c.authorName}</strong>
+                    <time>
+                      {new Date(c.createdAt).toLocaleDateString("en-GB")}
+                    </time>
+                    <p>{c.body}</p>
+                  </div>
+                </article>
+              ))}
+              {comments.data?.data.length === 0 && (
+                <p className="muted">Be the first to share your thoughts.</p>
+              )}
+            </PagedResults>
           </div>
           <div className="panel">
             <h3>Join the conversation</h3>
@@ -789,41 +1115,7 @@ export function ProductDetail() {
                 Post comment <ArrowUpRight size={15} />
               </button>
             </form>
-            <div className="rate-product">
-              <h3>Rate this product</h3>
-              {user?.role === "CUSTOMER" ? (
-                <>
-                  <div className="star-picker">
-                    {[1, 2, 3, 4, 5].map((n) => (
-                      <button
-                        key={n}
-                        aria-label={`Rate ${n} stars`}
-                        className={n <= stars ? "chosen" : ""}
-                        onClick={async () => {
-                          const r = await ratingAction.run(() =>
-                            api(`/products/${slug}/rating`, {
-                              method: "PUT",
-                              body: { stars: n },
-                            }),
-                          );
-                          if (r) setStars(n);
-                        }}
-                      >
-                        <Star size={25} />
-                      </button>
-                    ))}
-                  </div>
-                  <ErrorBox error={ratingAction.error} />
-                  {stars > 0 && (
-                    <small>Your {stars}-star rating is saved.</small>
-                  )}
-                </>
-              ) : (
-                <Link className="text-link" to="/login">
-                  Sign in to rate <ArrowRight size={14} />
-                </Link>
-              )}
-            </div>
+            <ProductRating key={p.id + ":" + (user?.id ?? "guest")} slug={slug} canRate={user?.role === "CUSTOMER"} />
           </div>
         </div>
       </section>
@@ -873,16 +1165,7 @@ export function Cart() {
                   </Link>
                   <small>{Object.values(i.attributes).join(" / ")}</small>
                   <span>{money(i.unitPriceVnd)}</span>
-                  {i.availableStock === 0 ? (
-                    <small className="danger">
-                      This item is unavailable. Remove it to continue.
-                    </small>
-                  ) : i.quantity > i.availableStock ? (
-                    <small className="danger">
-                      Only {i.availableStock} available. Decrease your quantity to
-                      continue.
-                    </small>
-                  ) : null}
+                  {cartItemStockNotice(i) && <small className="danger">{cartItemStockNotice(i)}</small>}
                   <div className="quantity">
                     <button
                       aria-label={`Decrease ${i.name}`}
@@ -899,7 +1182,7 @@ export function Cart() {
                     <button
                       aria-label={`Increase ${i.name}`}
                       disabled={
-                        action.pending || i.quantity >= i.availableStock
+                        action.pending || i.quantity >= Math.min(i.availableStock, maxCartItemQuantity)
                       }
                       onClick={() => setQuantity(i, i.quantity + 1)}
                     >
@@ -931,9 +1214,11 @@ export function Cart() {
             <p className="fine-print">
               Apply discount codes and points at checkout.
             </p>
-            <Link className="button full" to="/checkout">
-              Continue to checkout <ArrowRight size={17} />
-            </Link>
+            {!cart.items.some(cartItemStockNotice) && (
+              <Link className="button full" to="/checkout">
+                Continue to checkout <ArrowRight size={17} />
+              </Link>
+            )}
             <div className="secure-note">
               <Lock size={14} />
               Guest checkout is always welcome.
@@ -1024,6 +1309,7 @@ export function Checkout() {
 function CheckoutForm({ cartId, cartQ }) {
   const cart = cartQ.data?.data;
   const mounted = useRef(false);
+  const addressSet = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -1035,7 +1321,6 @@ function CheckoutForm({ cartId, cartQ }) {
     [step, setStep] = useState(0),
     [buyer, setBuyer] = useState({ fullName: "", email: "" }),
     [address, setAddress] = useState(emptyCheckoutAddress),
-    [addressLoaded, setAddressLoaded] = useState(false),
     [coupon, setCoupon] = useState(""),
     [appliedCoupon, setAppliedCoupon] = useState(""),
     [points, setPoints] = useState(0),
@@ -1089,14 +1374,15 @@ function CheckoutForm({ cartId, cartQ }) {
   useEffect(() => {
     if (denied) {
       setAddress(emptyCheckoutAddress);
-      setAddressLoaded(false);
+      addressSet.current = false;
       setReview(null);
       setStep(0);
     }
   }, [denied]);
   useEffect(() => {
     const a = addresses.data?.data.find((a) => a.isDefault);
-    if (!denied && a && !addressLoaded) {
+    if (!denied && a && !addressSet.current) {
+      addressSet.current = true;
       setAddress({
         recipientName: a.recipientName,
         phone: a.phone || "",
@@ -1106,9 +1392,12 @@ function CheckoutForm({ cartId, cartQ }) {
         city: a.city,
         country: a.country,
       });
-      setAddressLoaded(true);
     }
-  }, [addresses.data, addressLoaded, denied]);
+  }, [addresses.data, denied]);
+  const chooseAddress = (value) => {
+    addressSet.current = true;
+    setAddress(value);
+  };
   const startReview = () => {
     const snapshot = quote.data.data;
     action.clearError();
@@ -1213,7 +1502,9 @@ function CheckoutForm({ cartId, cartQ }) {
     return (
       <main className="container page">
         <ErrorBox error={action.error || cartQ.error} />
-        {recoveryNotice && <p role="status">{recoveryNotice}</p>}
+        {recoveryNotice && (
+          <p className="status-message" role="status">{recoveryNotice}</p>
+        )}
         <Empty title="Your bag is empty" />
       </main>
     );
@@ -1239,7 +1530,9 @@ function CheckoutForm({ cartId, cartQ }) {
       <div className="checkout-layout">
         <section className="panel checkout-form">
           <ErrorBox error={action.error} />
-          {recoveryNotice && <p role="status">{recoveryNotice}</p>}
+          {recoveryNotice && (
+            <p className="status-message" role="status">{recoveryNotice}</p>
+          )}
           {step === 0 && (
             <>
               <h2>A final look at your bag</h2>
@@ -1295,7 +1588,7 @@ function CheckoutForm({ cartId, cartQ }) {
                         (a) => a.id === e.target.value,
                       );
                       if (a)
-                        setAddress({
+                        chooseAddress({
                           recipientName: a.recipientName,
                           phone: a.phone || "",
                           line1: a.line1,
@@ -1318,7 +1611,7 @@ function CheckoutForm({ cartId, cartQ }) {
                   </select>
                 </Field>
               )}
-              <AddressFields value={address} onChange={setAddress} />
+              <AddressFields value={address} onChange={chooseAddress} />
               <p className="fine-print">
                 Delivery within Vietnam · Flat rate 30,000₫
               </p>

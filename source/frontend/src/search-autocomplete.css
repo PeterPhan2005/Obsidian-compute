@@ -1,0 +1,91 @@
+.search-autocomplete {
+  position: relative;
+}
+
+.catalog-toolbar {
+  position: relative;
+  z-index: 2;
+}
+
+.search-suggestions {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: calc(100% + 5px);
+  inset-inline-start: 0;
+  box-sizing: border-box;
+  inline-size: min(100%, 330px);
+  max-inline-size: calc(100vw - 40px);
+  background: var(--surface-raised);
+  color: var(--ink);
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  box-shadow: 0 12px 30px var(--product-shadow);
+}
+
+.header-search .search-suggestions {
+  inline-size: 300px;
+  inset-inline: auto 0;
+}
+
+.search-suggestions p {
+  padding: 12px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.search-suggestions ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-block-size: min(52dvh, 19rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.search-suggestions [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 44px;
+  padding: 6px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.search-suggestions [role="option"][aria-selected="true"],
+.search-suggestions [role="option"]:hover,
+.search-all:hover {
+  background: var(--surface-hover);
+}
+
+.search-suggestions img {
+  flex: 0 0 32px;
+  inline-size: 32px;
+  block-size: 30px;
+  object-fit: contain;
+  background: #e9e9e9;
+  border-radius: 3px;
+}
+
+.search-suggestions [role="option"] > span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.search-suggestions small {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.search-all {
+  display: block;
+  min-block-size: 42px;
+  inline-size: 100%;
+  border-top: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { after, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { db, json } from "../src/db.js";
-import { Client, shipping } from "./checkout-fixtures.js";
+import { Client, MAILPIT, shipping } from "./checkout-fixtures.js";
 import { isolatedServices } from "./isolated-services.js";
 
 after(() => db.destroy());
@@ -39,7 +39,7 @@ test("Worker recovery sends only current OTP and reset challenges, including pen
     const { rows: [{ identity: actualIdentity }] } = await db.raw(databaseIdentity);
     assert.match(expectedIdentity, /^obsidian_test\|\d+$/);
     assert.equal(actualIdentity, expectedIdentity);
-    assert.equal(docker("port", container("mailpit"), "8025"), "127.0.0.1:8026");
+    assert.equal(docker("port", container("mailpit"), "8025"), `127.0.0.1:${new URL(MAILPIT).port}`);
 
     const discarded = [];
     const sent = [];
@@ -112,7 +112,7 @@ test("Worker recovery sends only current OTP and reset challenges, including pen
       assert.ok(record.sent_at);
     }
 
-    const inbox = await fetch("http://localhost:8026/api/v1/messages", { signal: AbortSignal.timeout(5000) });
+    const inbox = await fetch(`${MAILPIT}/api/v1/messages`, { signal: AbortSignal.timeout(5000) });
     assert.equal(inbox.status, 200);
     const { messages } = await inbox.json();
     const expectedMessages = sent.map(({ payload }) => `${payload.to}|${payload.subject}`).sort();

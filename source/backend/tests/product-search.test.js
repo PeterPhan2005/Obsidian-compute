@@ -9,7 +9,7 @@ import { isolatedServices } from "./isolated-services.js";
 const enabled = Boolean(process.env.OBSIDIAN_VERIFY_PROJECT);
 const apiA = new Client("http://127.0.0.1:3101");
 const apiB = new Client("http://127.0.0.1:3102");
-const alias = "products-v1";
+const alias = "products-v2";
 const physicalIndex = `${alias}-data`;
 const token = `batchsearch${randomUUID().replaceAll("-", "").slice(0, 12)}`;
 const commonTag = `fixture-cohort-${token.slice(-12)}`;
@@ -188,6 +188,7 @@ test(
       assert.deepEqual(Object.keys(indexed).sort(), [
         "brand",
         "name",
+        "normalized",
         "short_description",
         "tags",
       ]);
@@ -321,9 +322,9 @@ test(
         ids(await search({ q: `(${token}):+` })).sort(),
         ids(result).sort(),
       );
-      assert.equal(
-        (await search({ q: token.slice(0, -3) })).meta.totalItems,
-        0,
+      assert.deepEqual(
+        ids(await search({ q: token.slice(0, -3) })).sort(),
+        ids(result).sort(),
       );
       const adminResult = await apiA.request(
         `/admin/products?q=${token.slice(0, -3)}`,
@@ -645,6 +646,85 @@ test(
       await db("products")
         .where({ brand: fixtureBrand })
         .update({ is_active: false });
+    }
+  },
+);
+
+test(
+  "Word prefixes and Vietnamese Unicode have the same public matches on Elasticsearch and PostgreSQL",
+  tests,
+  async () => {
+    const fixtureBrand = `${token} multilingual`;
+    const description = "Phụ kiện ổ cứng dành cho máy tính.";
+    const name = "Northstar Màn hình Đồ họa";
+    const tag = "Bàn phím";
+    const exact = await createProduct(apiA, template, "multilingual-exact", {
+      name,
+      brand: fixtureBrand,
+      shortDescription: description,
+      tags: [tag],
+    }, 3000);
+    const prefix = await createProduct(apiB, template, "multilingual-prefix", {
+      name: "Northstarlet Màn hình",
+      brand: fixtureBrand,
+      shortDescription: description,
+      tags: [tag],
+    });
+    const both = [exact.id, prefix.id].sort();
+    const cases = [
+      ...["no", "nor", "nort", "north", "northstar", "Nor", "NOR", "nOr", "NORTHSTAR", "nỏ"]
+        .map((q) => [q, both]),
+      ...["MÀN HÌNH", "man hinh", "màn hình".normalize("NFD"), "ổ cứng", "o cung",
+        "Bàn phím", "ban phim", "BÀN CỨ", "hin nor", `${token} phím`]
+        .map((q) => [q, both]),
+      ...[name, "ĐỒ HỌA", "do hoa", "đồ họa".normalize("NFD"), "nor đồ họ"]
+        .map((q) => [q, [exact.id]]),
+      ["orthstar", []],
+      ["nor nonexistent", []],
+    ];
+
+    await Promise.all([
+      matchingProduct("do hoa", exact.id),
+      matchingProduct("northstarlet", prefix.id),
+    ]);
+    async function verifyMatches(engine) {
+      for (const [q, expected] of cases) {
+        const result = await search({ q, brand: fixtureBrand }, engine);
+        assert.deepEqual(ids(result).sort(), expected, `${engine}: ${q}`);
+      }
+      const parameters = {
+        q: "northstar",
+        brand: fixtureBrand,
+        category: template.category.slug,
+        tag,
+      };
+      const first = await search({ ...parameters, pageSize: 1 }, engine);
+      assert.deepEqual(ids(first), [exact.id], `${engine}: exact relevance`);
+      assert.equal(first.data[0].name, name);
+      assert.equal(first.data[0].shortDescription, description);
+      assert.deepEqual(first.data[0].tags, [tag]);
+      assert.equal(first.meta.totalItems, 2);
+      const sort = { ...parameters, sort: "price_asc", pageSize: 1 };
+      assert.deepEqual(ids(await search(sort, engine)), [prefix.id]);
+      assert.deepEqual(ids(await search({ ...sort, page: 2 }, engine)), [exact.id]);
+      assert.deepEqual(ids(await search({ ...sort, maxPrice: 2000 }, engine)), [prefix.id]);
+    }
+
+    const es = elasticsearch();
+    try {
+      await verifyMatches("elasticsearch");
+      es.lifecycle("stop", "--time", "5");
+      try {
+        await verifyMatches("postgresql");
+        await mutation(apiB, `/admin/products/${prefix.id}`, "DELETE", 204);
+        assert.deepEqual(ids(await search({ q: "nor", brand: fixtureBrand }, "postgresql")), [exact.id]);
+      } finally {
+        es.lifecycle("start");
+      }
+      await matchingProduct("do hoa", exact.id);
+      assert.deepEqual(ids(await search({ q: "nor", brand: fixtureBrand })), [exact.id]);
+    } finally {
+      await db("products").where({ brand: fixtureBrand }).update({ is_active: false });
     }
   },
 );

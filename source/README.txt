@@ -35,7 +35,11 @@ storefront windows. API writes and WebSocket connections validate the Origin
 against APP_BASE_URL. For localhost mode, remove that override and run the
 same Compose command. Keep 8080:80 and leave Mailpit at 127.0.0.1:8025 on the
 Docker host. Use HTTP LAN mode with synthetic demo data on a controlled network.
-Production hosting needs HTTPS and private credentials.
+Public hosting requires a TLS endpoint, the exact HTTPS APP_BASE_URL, private
+database and signing credentials, and SEED_DEMO_DATA=false. Provision an
+approved SMTP sender if real messages are required. Keep the Compose HTTP
+listener and Mailpit off the public network. Demo accounts and the sandbox
+checkout are intended for controlled demonstrations.
 
 DEMO ACCOUNTS
 -------------
@@ -173,11 +177,10 @@ matching products. It also remains authoritative for checkout. Catalog requests
 with no keyword and Admin catalog queries use PostgreSQL directly.
 
 The index contains product UUIDs and searchable names, brands, short
-descriptions and tags. Elasticsearch analyzes typed text into case-insensitive
-tokens and requires all tokens across these fields. Relevance favors product
-names and phrase matches. Partial words that matched the SQL substring search
-may require complete tokens in Elasticsearch. The existing exact tag filter
-still applies independently of the keyword.
+descriptions and tags. Search normalizes case and accents and requires each
+query token to match the start of a word in any of these fields. Relevance
+favors complete tokens and product-name matches. The exact tag filter applies
+independently of the keyword.
 
 The search node has a 1 GiB container memory limit and automatically sizes its
 JVM heap. The local stack disables mmap to run without changing host sysctl
@@ -190,19 +193,19 @@ curl.exe for the last command in Windows PowerShell.
 
     docker compose ps elasticsearch
     docker compose exec -T elasticsearch curl -fsS "http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=3s"
-    docker compose exec -T elasticsearch curl -fsS http://127.0.0.1:9200/products-v1/_count
+    docker compose exec -T elasticsearch curl -fsS http://127.0.0.1:9200/products-v2/_count
     curl -sS -D - "http://localhost:8080/api/v1/products?q=gaming"
 
 The last command reports `X-Search-Backend: elasticsearch` when Elasticsearch
 handled the keyword. If the index is unavailable, Elasticsearch takes more than
-1.5 seconds, or the keyword matches over 50,000 documents, Core uses the existing
-SQL substring search and reports `X-Search-Backend: postgresql`. SQL can return
-a different match set and relevance order.
+1.5 seconds, or the keyword matches over 50,000 documents, Core uses PostgreSQL
+with the same normalized word-prefix matching and reports
+`X-Search-Backend: postgresql`. Relevance ordering can differ.
 
 The Core API syncs committed catalog data after init completes. PostgreSQL
 coalesces changes and the API replicas check for work every two seconds using
 one database advisory lock. Initial sync loads existing products and makes
-the products-v1 search alias available once the index is ready. Text edits can
+the products-v2 search alias available once the index is ready. Text edits can
 take additional time to appear in search, especially during an outage. Current
 visibility, active-variant prices, ratings and sales are read from PostgreSQL
 when serving search results.
@@ -222,16 +225,22 @@ AI PRODUCT RECOMMENDATIONS
 Open Catalog, expand AI product recommendations and describe your intended use.
 For example: "A portable notebook for reading documents while I travel" or
 "Tôi cần một chiếc laptop nhẹ để đọc tài liệu khi đi xa". Category and maximum
-budget are optional. The assistant ranks up to 64 public Catalog products and
-shows up to three results on numbered page 1. Price and stock refer to the same
-eligible variant and are checked again before display.
+budget are optional. Exact counts may use digits or common English and
+Vietnamese number words from one through ninety-nine. For example, try
+"Laptop dưới 30 triệu, số lượng 4" or "Find four notebooks under 30 million VND".
+The default is three results, with three cards per page. Requests with
+only supported filters use Catalog eligibility and skip model inference.
+Usage-based requests without explicit price order ask for narrower filters
+if more than 64 eligible products remain. Each card shows the lowest in-stock
+variant that meets all applicable price and exact RAM, storage or VRAM limits.
+Use a single exact quantity and explicit comparisons for price limits.
 
 Inference runs in a browser Web Worker using WASM, with model assets served
 from the storefront origin. A clean build downloads and verifies checksums for
-the pinned multilingual MiniLM q8 model. The first recommendation downloads
+the pinned multilingual MiniLM q8 model. The first usage-based recommendation downloads
 about 158 MB from the storefront. It may take time and memory on slower devices.
 Describe the intended use in positive terms. Semantic ranking can be weak for
-similar products, negation and exact specifications. Use ordinary Catalog
+similar products. Use ordinary Catalog
 search and filters when needed. Real mobile-device performance is unmeasured.
 See ../Bonus/04_AI_Product_Recommendation.md for model and evidence details.
 
@@ -253,17 +262,20 @@ all Playwright specifications.
 The Google OAuth fixture runs with isolated Redis/PostgreSQL and synthetic
 configuration. Test email stays inside the project's Mailpit instance.
 The verifier exits if the ports are already in use or the new project would
-reuse existing resources. On completion or test failure it stops the test
-project, preserving its volumes. To run backend tests only, use
-npm run verify -- --api-only.
+reuse existing resources. On success it removes the test project and its own
+volumes by default. On failure, or when run with --keep, it stops the project
+and preserves its volumes. To run backend tests only, use npm run verify -- --api-only.
 
 Test website: http://localhost:8081
 Test inbox: http://localhost:8026
 Test database port: 15433 (loopback only)
 Test APIs: 3101 / 3102 (loopback only)
 All test-stack ports must be free. Use modern Compose with !override support.
+Use OBSIDIAN_VERIFY_WEB_PORT and OBSIDIAN_VERIFY_MAILPIT_PORT to choose free
+web and inbox ports when an isolated preview is already running.
 
-Test artifacts and HTML reports are written to test-results/<project>/ and
+The verifier writes its suite log to test-results/verification/<project>/suites.log.
+Browser artifacts and HTML reports are written to test-results/<project>/ and
 playwright-report/<project>/ respectively. A direct Playwright run uses the
 manual subdirectories. Existing demonstration screenshots stay in docs/evidence/.
 The default browser is Playwright Chromium. To use an already installed

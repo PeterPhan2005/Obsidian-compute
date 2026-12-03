@@ -1,11 +1,13 @@
 import { db } from "./db.js";
 
 const endpoint = process.env.ELASTICSEARCH_URL;
-const alias = "products-v1";
+const alias = "products-v2";
 const index = `${alias}-data`;
 const batchSize = 256;
 const matchLimit = 50000;
 const syncLock = 171604;
+const searchFields = { name: 4, brand: 2, short_description: 1, tags: 2 };
+const fields = Object.entries(searchFields);
 
 async function elastic(path, options = {}) {
   const { method = "GET", body, ndjson, missing = false, signal } = options;
@@ -44,6 +46,15 @@ async function findMatches(path, body, signal) {
 export async function searchProductText(keyword) {
   if (!endpoint) return null;
 
+  const terms = keyword.split(" ");
+  const exact = {
+    multi_match: {
+      query: keyword,
+      type: "cross_fields",
+      operator: "and",
+      fields: fields.map(([field, weight]) => `normalized.${field}^${weight}`),
+    },
+  };
   const signal = AbortSignal.timeout(1500);
   const search = {
     size: batchSize,
@@ -52,15 +63,25 @@ export async function searchProductText(keyword) {
     track_total_hits: matchLimit,
     query: {
       bool: {
-        must: {
-          multi_match: {
-            query: keyword,
-            type: "cross_fields",
-            operator: "and",
-            fields: ["name^4", "brand^2", "short_description", "tags^2"],
+        must: terms.map((term) => ({
+          dis_max: {
+            queries: fields.map(([field, boost]) => ({
+              prefix: {
+                [`normalized.${field}`]: {
+                  value: term,
+                  boost,
+                  rewrite: "constant_score",
+                },
+              },
+            })),
           },
-        },
-        should: { match_phrase: { name: { query: keyword, boost: 3 } } },
+        })),
+        should: [
+          exact,
+          { match_phrase: { "normalized.name": { query: keyword, boost: 3 } } },
+          // Exact coverage outranks even a prefix that matches the name for every term.
+          { constant_score: { filter: exact, boost: terms.length * searchFields.name + 1 } },
+        ],
       },
     },
   };
@@ -143,7 +164,18 @@ async function updateSearchIndex() {
       await elastic(`/${index}`, {
         method: "PUT",
         body: {
-          settings: { number_of_shards: 1, number_of_replicas: 0 },
+          settings: {
+            number_of_shards: 1,
+            number_of_replicas: 0,
+            analysis: {
+              analyzer: {
+                product_words: { tokenizer: "product_whitespace" },
+              },
+              tokenizer: {
+                product_whitespace: { type: "whitespace", max_token_length: 32766 },
+              },
+            },
+          },
           mappings: {
             dynamic: "strict",
             properties: {
@@ -151,6 +183,12 @@ async function updateSearchIndex() {
               brand: { type: "text" },
               short_description: { type: "text" },
               tags: { type: "text" },
+              normalized: {
+                properties: Object.fromEntries(fields.map(([field]) => [
+                  field,
+                  { type: "text", analyzer: "product_words" },
+                ])),
+              },
             },
           },
         },
@@ -168,6 +206,14 @@ async function updateSearchIndex() {
         "p.short_description",
         "p.tags",
       )
+      .select(db.raw(`
+        jsonb_build_object(
+          'name', product_search_text(p.name),
+          'brand', product_search_text(p.brand),
+          'short_description', product_search_text(p.short_description),
+          'tags', product_search_tags(p.tags)
+        ) AS normalized
+      `))
       .orderBy("change.revision")
       .limit(batchSize);
     if (changes.length) {

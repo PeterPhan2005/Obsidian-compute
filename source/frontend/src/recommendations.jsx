@@ -1,58 +1,38 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowUpRight, Sparkles } from "lucide-react";
-import { api, money, queryString } from "./api";
+import { money } from "./api";
 import { ErrorBox, Field, Pagination, useSession } from "./ui";
+import { recommendationIntent } from "./recommendation-intent";
+import {
+  checkRecommendation,
+  loadRecommendationCandidates,
+  maxCandidates,
+  productText,
+  refreshRankedOffers,
+  selectRecommendationOffers,
+} from "./recommendation-candidates";
 import "./recommendations.css";
 
-const maxCandidates = 64;
+const resultPageSize = 3;
 const requestTimeout = 120_000;
-const negativeRequirement =
-  /\b(?:not|no|without|don['’]t|exclude|avoid)\b|(?<![\p{L}\p{M}\p{N}_])(?:không(?!\s+(?:gian|dây|chỉ)(?![\p{L}\p{M}\p{N}_]))|chẳng|đừng|ngoại trừ|loại trừ)(?![\p{L}\p{M}\p{N}_])/iu;
-const capacityRequirement = /\b\d+(?:[.,]\d+)?\s*(?:gb|tb|gib|tib)\b/iu;
-
-function eligibleVariant(product, category, maxPrice) {
-  if (
-    !product.isActive ||
-    !product.category.isActive ||
-    (category && product.category.slug !== category)
-  )
-    return;
-  // The API returns active variants in ascending price order.
-  return product.variants.find(
-    (variant) =>
-      variant.isAvailable &&
-      (maxPrice === undefined || Number(variant.priceVnd) <= maxPrice),
-  );
-}
-
-function productText(product) {
-  const tags = product.tags.join(", ");
-  return {
-    id: product.id,
-    category: product.category.slug,
-    catalogLabels: [product.category.name, tags].filter(Boolean).join(". "),
-    overview: [product.category.name, product.shortDescription, tags].join(
-      ". ",
-    ),
-    details: product.descriptionLines.slice(0, 5),
-  };
-}
-
-async function checkRecommendation(candidate, category, maxPrice, signal) {
-  try {
-    const { data: product } = await api(`/products/${candidate.slug}`, { signal });
-    const variant = eligibleVariant(product, category, maxPrice);
-    if (
-      product.id === candidate.id &&
-      variant &&
-      JSON.stringify(productText(product)) === JSON.stringify(productText(candidate))
-    )
-      return { product, variant };
-  } catch (error) {
-    if (error.status !== 404) throw error;
-  }
-}
+const statusMessages = {
+  catalog: "Checking the catalog…",
+  queued: "Waiting for the current model request to finish…",
+  loading: "Loading the on-device model. The first load may take a moment…",
+  ranking: "Matching your needs to available products…",
+  narrow: `More than ${maxCandidates} products match these filters. Choose a category or lower your budget.`,
+  empty:
+    "No suitable products available. Try a different description or adjust your filters.",
+  invalid: "Describe what you need in at least five characters.",
+  quantityConflict: "Enter one exact positive quantity, for example 4 laptops.",
+  priceClarify: "Use a price comparison in VND, such as under 30 million VND.",
+  priceConflict: "The minimum price exceeds the allowed maximum price.",
+  categoryConflict:
+    "The requested product category does not match the selected category.",
+  clarify:
+    "Describe the intended use in positive terms. Use the category and budget filters, and check exact specifications on product pages.",
+};
 
 function rank(worker, payload, signal, onStatus) {
   return new Promise((resolve, reject) => {
@@ -71,6 +51,7 @@ function rank(worker, payload, signal, onStatus) {
       reject(signal.reason);
     }
     function message({ data }) {
+      if (data.requestId !== payload.requestId) return;
       if (data.status === "failed") fail();
       else if (data.status === "done") {
         cleanup();
@@ -91,8 +72,22 @@ function rank(worker, payload, signal, onStatus) {
 }
 
 export function Recommendations({ categories }) {
-  const [open, setOpen] = useState(false);
+  const [{ open, closingHeight }, setDisclosure] = useState({
+    open: false,
+    closingHeight: 0,
+  });
+  const disclosure = useRef(null);
   const { isPending } = useSession();
+  function toggle(event) {
+    if (open && disclosure.current.contains(document.activeElement)) {
+      event.currentTarget.focus({ preventScroll: true });
+    }
+    const height = disclosure.current.offsetHeight;
+    setDisclosure((previous) => ({
+      open: !previous.open,
+      closingHeight: previous.open ? height : 0,
+    }));
+  }
   return (
     <section
       className="recommendation-panel"
@@ -104,11 +99,22 @@ export function Recommendations({ categories }) {
         aria-expanded={open}
         aria-controls="recommendation-form"
         disabled={isPending}
-        onClick={() => setOpen(!open)}
+        onClick={toggle}
       >
         <Sparkles size={17} aria-hidden="true" /> AI product recommendations
       </button>
-      <div id="recommendation-form" hidden={!open}>
+      <div
+        id="recommendation-form"
+        className="recommendation-disclosure"
+        ref={disclosure}
+        aria-hidden={!open}
+        data-closing={closingHeight > 0 || undefined}
+        style={
+          closingHeight
+            ? { "--recommendation-height": `${closingHeight}px` }
+            : undefined
+        }
+      >
         {open && <RecommendationForm categories={categories} />}
       </div>
     </section>
@@ -118,13 +124,75 @@ export function Recommendations({ categories }) {
 function RecommendationForm({ categories }) {
   const [status, setStatus] = useState("idle");
   const [recommendation, setRecommendation] = useState(null);
+  const [resultPage, setResultPage] = useState(1);
+  const [replacement, setReplacement] = useState(null);
+  const output = useRef(null);
+  const pendingHeight = useRef(0);
+  const sequence = useRef(0);
   const worker = useRef(null);
   const request = useRef(null);
   const availabilityRequest = useRef(null);
   const openingResult = useRef(false);
   const navigate = useNavigate();
   const results = recommendation?.results ?? [];
-  const busy = ["catalog", "loading", "ranking"].includes(status);
+  const totalPages = Math.max(1, Math.ceil(results.length / resultPageSize));
+  const page = Math.min(resultPage, totalPages);
+  const offset = (page - 1) * resultPageSize;
+  const busy = ["catalog", "queued", "loading", "ranking"].includes(status);
+  const intent = recommendation?.intent;
+  const shortfall = intent?.explicitCount && results.length < intent.count;
+  const resultMessage = results.length
+    ? `${results.length} recommended ${results.length === 1 ? "product" : "products"}${shortfall ? ` (${intent.count} requested)` : ""}`
+    : statusMessages.empty +
+      (shortfall ? ` (0 of ${intent.count} requested.)` : "");
+  const statusMessage =
+    status === "done" ? resultMessage : statusMessages[status];
+  useLayoutEffect(() => {
+    const node = output.current;
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (!replacement || motion.matches || typeof node.animate !== "function")
+      return;
+
+    const easing =
+      getComputedStyle(node).getPropertyValue("--motion-ease").trim() ||
+      "ease-out";
+    const animations = [];
+    const height = node.getBoundingClientRect().height;
+    if (Math.abs(height - replacement.height) > 1) {
+      animations.push(
+        node.animate(
+          [
+            { height: `${replacement.height}px`, overflow: "clip" },
+            { height: `${height}px`, overflow: "clip" },
+          ],
+          { duration: 280, easing },
+        ),
+      );
+    }
+    node
+      .querySelectorAll(".recommendation-results > li")
+      .forEach((card, index) => {
+        animations.push(
+          card.animate([{ opacity: 0.76 }, { opacity: 1 }], {
+            id: "recommendation-result-entrance",
+            duration: 260,
+            delay: index * 30,
+            easing,
+            fill: "backwards",
+          }),
+        );
+      });
+    const cancel = () => animations.forEach((animation) => animation.cancel());
+    const onMotionChange = () => {
+      if (motion.matches) cancel();
+    };
+    motion.addEventListener("change", onMotionChange);
+    return () => {
+      motion.removeEventListener("change", onMotionChange);
+      cancel();
+    };
+  }, [replacement]);
+
   useEffect(
     () => () => {
       request.current?.abort();
@@ -135,32 +203,61 @@ function RecommendationForm({ categories }) {
   );
 
   function refreshAvailability() {
+    if (request.current) return;
     if (availabilityRequest.current) return availabilityRequest.current.promise;
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
-    const { category, maxPrice } = recommendation;
-    const promise = Promise.all(results.map(async ({ product }) => {
-      try {
-        return await checkRecommendation(product, category, maxPrice, signal);
-      } catch {
-        // A transient error leaves a detail link without an availability claim.
-        return { product };
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(5000),
+    ]);
+    const { intent, relevant } = recommendation;
+    async function refresh() {
+      if (intent.order) {
+        try {
+          const candidates = await loadRecommendationCandidates(
+            intent,
+            signal,
+            relevant,
+          );
+          return selectRecommendationOffers(candidates, intent);
+        } catch {
+          return results.map(({ product }) => ({ product }));
+        }
       }
-    })).then((checked) => {
-      if (controller.signal.aborted) return;
-      const available = checked.filter(Boolean);
-      setRecommendation({ category, maxPrice, results: available });
-      return available;
-    }).finally(() => {
-      if (availabilityRequest.current?.controller === controller)
-        availabilityRequest.current = null;
-    });
+      const checked = await Promise.all(
+        results.map(async ({ product }) => {
+          try {
+            return await checkRecommendation(product, intent, signal);
+          } catch {
+            // A transient error leaves a detail link without an availability claim.
+            return { product };
+          }
+        }),
+      );
+      return checked.filter(Boolean);
+    }
+    const promise = refresh()
+      .then((available) => {
+        if (controller.signal.aborted) return;
+        setResultPage((current) =>
+          Math.min(
+            current,
+            Math.max(1, Math.ceil(available.length / resultPageSize)),
+          ),
+        );
+        setRecommendation({ ...recommendation, results: available });
+        return available;
+      })
+      .finally(() => {
+        if (availabilityRequest.current?.controller === controller)
+          availabilityRequest.current = null;
+      });
     availabilityRequest.current = { controller, promise };
     return promise;
   }
 
   useEffect(() => {
-    if (!recommendation?.results.length) return;
+    if (busy || !recommendation?.results.length) return;
     function refreshOnReturn() {
       if (document.visibilityState === "visible") void refreshAvailability();
     }
@@ -170,10 +267,16 @@ function RecommendationForm({ categories }) {
       window.removeEventListener("focus", refreshOnReturn);
       document.removeEventListener("visibilitychange", refreshOnReturn);
     };
-  }, [recommendation]);
+  }, [busy, recommendation]);
 
   async function openResult(event, product) {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
+    if (
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey
+    )
       return;
     event.preventDefault();
     if (openingResult.current) return;
@@ -189,26 +292,38 @@ function RecommendationForm({ categories }) {
 
   async function submit(event) {
     event.preventDefault();
-    if (request.current) return;
     const form = new FormData(event.currentTarget);
     const query = form.get("need").trim().normalize("NFC");
     const category = form.get("category");
     const budget = form.get("budget");
     const maxPrice = budget === "" ? undefined : Number(budget);
+    request.current?.abort();
+    request.current = null;
+    const requestId = ++sequence.current;
     availabilityRequest.current?.controller.abort();
     availabilityRequest.current = null;
-    setRecommendation(null);
+
+    function complete(nextStatus, nextRecommendation = null) {
+      if (sequence.current !== requestId) return;
+      setReplacement({ height: output.current.getBoundingClientRect().height });
+      setRecommendation(nextRecommendation);
+      setResultPage(1);
+      setStatus(nextStatus);
+    }
+
     if (query.length < 5) {
-      setStatus("invalid");
+      complete("invalid");
       return;
     }
-    // Similarity does not enforce exclusions or exact hardware capacities.
-    if (negativeRequirement.test(query) || capacityRequirement.test(query)) {
-      setStatus("clarify");
+    const intent = recommendationIntent(query, categories, category, maxPrice);
+    if (intent.problem) {
+      complete(intent.problem);
       return;
     }
     const controller = new AbortController();
     request.current = controller;
+    // Clearing a previous error must not pull the Catalog up during a retry.
+    pendingHeight.current = output.current.getBoundingClientRect().height;
     const { signal } = controller;
     const timeout = setTimeout(
       () =>
@@ -218,67 +333,87 @@ function RecommendationForm({ categories }) {
       requestTimeout,
     );
     setStatus("catalog");
+    let inferenceWorker;
     try {
-      // The existing maxPrice filter is a superset of purchasable offers at that
-      // budget. A single list response keeps the bound and rows in one snapshot.
-      const listing = await api(
-        `/products?${queryString({
-          category,
-          maxPrice: budget,
-          pageSize: maxCandidates,
-          sort: "name_asc",
-        })}`,
-        { signal },
-      );
-      if (listing.meta.totalItems > maxCandidates) {
-        setStatus("narrow");
-        return;
-      }
-      const candidates = listing.data.filter((product) =>
-        eligibleVariant(product, category, maxPrice),
-      );
-      if (candidates.length === 0) {
-        setStatus("empty");
-        return;
-      }
-      worker.current ??= new Worker(
-        new URL("./recommendation.worker.js", import.meta.url),
-        { type: "module" },
-      );
-      const byId = new Map(candidates.map((product) => [product.id, product]));
-      const ids = await rank(
-        worker.current,
-        { query, candidates: candidates.map(productText) },
-        signal,
-        setStatus,
-      );
-      const current = await Promise.all(
-        ids.slice(0, 3).map((id) =>
-          checkRecommendation(byId.get(id), category, maxPrice, signal),
-        ),
-      );
+      const candidates = await loadRecommendationCandidates(intent, signal);
       signal.throwIfAborted();
-      const available = current.filter(Boolean);
-      setRecommendation({ category, maxPrice, results: available });
-      setStatus(available.length ? "done" : "empty");
+      if (!candidates) {
+        complete("narrow");
+        return;
+      }
+      if (
+        !candidates.size &&
+        intent.specifications.length &&
+        !intent.explicitCount
+      ) {
+        complete("clarify");
+        return;
+      }
+      let results;
+      let relevant;
+      if (intent.semanticQuery && candidates.size) {
+        worker.current ??= new Worker(
+          new URL("./recommendation.worker.js", import.meta.url),
+          { type: "module" },
+        );
+        inferenceWorker = worker.current;
+        const ids = await rank(
+          inferenceWorker,
+          {
+            requestId,
+            query: intent.semanticQuery,
+            candidates: [...candidates.values()].map(({ product }) =>
+              productText(product),
+            ),
+            expandMatches: intent.explicitCount || Boolean(intent.order),
+          },
+          signal,
+          (nextStatus) => {
+            if (request.current === controller) setStatus(nextStatus);
+          },
+        );
+        inferenceWorker = null;
+        if (intent.order) {
+          relevant = new Map(
+            ids
+              .filter((id) => candidates.has(id))
+              .map((id) => [id, candidates.get(id).product]),
+          );
+          const current = relevant.size
+            ? await loadRecommendationCandidates(intent, signal, relevant)
+            : relevant;
+          results = selectRecommendationOffers(current, intent);
+        } else {
+          results = await refreshRankedOffers(candidates, ids, intent, signal);
+        }
+      } else {
+        results = selectRecommendationOffers(candidates, intent);
+      }
+      signal.throwIfAborted();
+      complete("done", { intent, relevant, results });
     } catch {
-      if (signal.reason?.name !== "AbortError") {
-        worker.current?.terminate();
-        worker.current = null;
-        setStatus("failed");
+      if (
+        request.current === controller &&
+        signal.reason?.name !== "AbortError"
+      ) {
+        if (inferenceWorker) {
+          inferenceWorker.terminate();
+          worker.current = null;
+        }
+        complete("failed");
       }
     } finally {
       clearTimeout(timeout);
-      request.current = null;
+      if (request.current === controller) request.current = null;
     }
   }
 
   return (
     <form className="recommendation-form" onSubmit={submit}>
-      <fieldset disabled={busy}>
+      <fieldset>
         <Field
           label="What will you use it for?"
-          hint="Describe how you’ll use the product in English or Vietnamese. First use loads about 158 MB from this store."
+          hint="Describe your needs in English or Vietnamese. You can request a count or price order. The first usage-based request loads about 158 MB from this store."
         >
           <textarea
             name="need"
@@ -309,75 +444,85 @@ function RecommendationForm({ categories }) {
             step="1"
             placeholder="No limit"
           />
-          <button className="button" type="submit">
+          <button
+            className="button"
+            type="submit"
+            aria-busy={busy}
+            data-pending={busy || undefined}
+          >
             Get recommendations
           </button>
         </div>
       </fieldset>
       <div role="status" className="recommendation-status">
-        {status === "catalog" && "Checking the catalog…"}
-        {status === "loading" &&
-          "Loading the on-device model. The first load may take a moment…"}
-        {status === "ranking" && "Matching your needs to available products…"}
-        {status === "narrow" &&
-          `More than ${maxCandidates} products match these filters. Choose a category or lower your budget.`}
-        {(status === "empty" || (status === "done" && results.length === 0)) &&
-          "No suitable products available. Try a different description or adjust your filters."}
-        {status === "invalid" &&
-          "Describe what you need in at least five characters."}
-        {status === "clarify" &&
-          "Describe the intended use in positive terms. Use the category and budget filters, and check exact specifications on product pages."}
-        {status === "done" && results.length > 0 &&
-          `${results.length} recommended ${results.length === 1 ? "product" : "products"}`}
+        {statusMessage && (
+          <span data-busy={busy || undefined}>
+            {statusMessage}
+            {busy && results.length > 0 && " · Previous results"}
+          </span>
+        )}
       </div>
-      {status === "failed" && (
-        <ErrorBox
-          error={{
-            message:
-              "Recommendations are temporarily unavailable. Try again or browse the catalog below.",
-          }}
-        />
-      )}
-      {results.length > 0 && (
-        <>
-          <ul
-            className="recommendation-results"
-            aria-label="Recommended products"
-          >
-            {results.map(({ product, variant }) => (
-              <li key={product.id}>
-                <Link
-                  className="recommendation-result"
-                  to={`/products/${product.slug}`}
-                  onClick={(event) => openResult(event, product)}
-                >
-                  <img
-                    src={product.thumbnailUrl}
-                    alt={product.imageDetails?.[0]?.alt || product.name}
-                    loading="lazy"
-                  />
-                  <span>
-                    <strong>{product.name}</strong>
-                    {variant ? (
-                      <>
-                        <small>{Object.values(variant.attributes).join(" · ")}</small>
-                        <span>{money(variant.priceVnd)} · In stock</span>
-                      </>
-                    ) : (
-                      <span>Check availability</span>
-                    )}
-                  </span>
-                  <ArrowUpRight size={16} aria-hidden="true" />
-                </Link>
-              </li>
-            ))}
-          </ul>
-          <Pagination
-            label="Recommendation pagination"
-            meta={{ page: 1, totalPages: 1, totalItems: results.length }}
+      <div
+        className="recommendation-output"
+        ref={output}
+        aria-busy={busy}
+        inert={busy || undefined}
+        style={busy && !results.length ? { minHeight: pendingHeight.current } : undefined}
+      >
+        {status === "failed" && (
+          <ErrorBox
+            error={{
+              message:
+                "Recommendations are temporarily unavailable. Try again or browse the catalog below.",
+            }}
           />
-        </>
-      )}
+        )}
+        {results.length > 0 && (
+          <>
+            <ul
+              className="recommendation-results"
+              aria-label="Recommended products"
+            >
+              {results
+                .slice(offset, offset + resultPageSize)
+                .map(({ product, variant }) => (
+                  <li key={product.id}>
+                    <Link
+                      className="recommendation-result"
+                      to={`/products/${product.slug}`}
+                      onClick={(event) => openResult(event, product)}
+                    >
+                      <img
+                        src={product.thumbnailUrl}
+                        alt={product.imageDetails?.[0]?.alt || product.name}
+                        loading="lazy"
+                      />
+                      <span>
+                        <strong>{product.name}</strong>
+                        {variant ? (
+                          <>
+                            <small>
+                              {Object.values(variant.attributes).join(" · ")}
+                            </small>
+                            <span>{money(variant.priceVnd)} · In stock</span>
+                          </>
+                        ) : (
+                          <span>Check availability</span>
+                        )}
+                      </span>
+                      <ArrowUpRight size={16} aria-hidden="true" />
+                    </Link>
+                  </li>
+                ))}
+            </ul>
+            <Pagination
+              label="Recommendation pagination"
+              meta={{ page, totalPages, totalItems: results.length }}
+              onChange={setResultPage}
+            />
+          </>
+        )}
+      </div>
     </form>
   );
 }

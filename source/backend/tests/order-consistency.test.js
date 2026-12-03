@@ -12,7 +12,7 @@ const unitCost = 100000;
 
 before(async () => {
   assert.match(process.env.OBSIDIAN_VERIFY_PROJECT, /^obsidian-test-[a-f0-9]{32}$/);
-  assert.equal(BASE, "http://localhost:8081");
+  assert.equal(BASE, `http://localhost:${Number(process.env.OBSIDIAN_VERIFY_WEB_PORT ?? 8081)}`);
   const url = new URL(process.env.DATABASE_URL);
   assert.equal(url.host, "127.0.0.1:15433");
   assert.equal(url.pathname, "/obsidian_test");

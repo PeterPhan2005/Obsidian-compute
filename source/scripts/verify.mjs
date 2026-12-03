@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { globSync } from "node:fs";
+import { appendFileSync, existsSync, globSync, mkdirSync } from "node:fs";
 import { createServer } from "node:net";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -9,17 +10,23 @@ import pg from "pg";
 const cwd = fileURLToPath(new URL("../", import.meta.url));
 const project = `obsidian-test-${randomUUID().replaceAll("-", "")}`;
 const loopback = "127.0.0.1";
-const baseURL = "http://localhost:8081";
+const webPort = Number(process.env.OBSIDIAN_VERIFY_WEB_PORT ?? 8081);
+const mailpitPort = Number(process.env.OBSIDIAN_VERIFY_MAILPIT_PORT ?? 8026);
+const baseURL = `http://localhost:${webPort}`;
 const databaseName = "obsidian_test";
 const databaseURL = `postgres://obsidian:local-db-password@${loopback}:15433/${databaseName}`;
 const expectedPorts = {
   postgres: [5432, 15433],
-  nginx: [80, 8081],
-  mailpit: [8025, 8026],
+  nginx: [80, webPort],
+  mailpit: [8025, mailpitPort],
   "api-a": [3000, 3101],
   "api-b": [3000, 3102],
 };
 const useImages = process.argv.includes("--images");
+const apiOnly = process.argv.includes("--api-only");
+const keepEnvironment = process.argv.includes("--keep");
+const reportDir = join(cwd, "test-results", "verification", project);
+const reportPath = join(reportDir, "suites.log");
 const backendServices = ["init", "api-a", "api-b", "worker", "realtime"];
 const applicationImages = {
   ...Object.fromEntries(backendServices.map((service) => [service, process.env.OBSIDIAN_BACKEND_IMAGE])),
@@ -44,16 +51,26 @@ const testEnv = {
   ...process.env,
   DATABASE_URL: databaseURL,
   TEST_BASE_URL: baseURL,
+  TEST_MAILPIT_URL: `http://localhost:${mailpitPort}`,
   OBSIDIAN_VERIFY_PROJECT: project,
 };
 
-function run(command, args, { capture = false, env = dockerEnv } = {}) {
+function run(command, args, { capture = false, report = false, env = dockerEnv } = {}) {
   const result = spawnSync(command, args, {
     cwd,
     env,
     encoding: "utf8",
-    stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
+    ...(report && { maxBuffer: 32 * 1024 * 1024 }),
+    stdio: report ? ["ignore", "pipe", "pipe"] :
+      capture ? ["ignore", "pipe", "inherit"] : "inherit",
   });
+  if (report) {
+    appendFileSync(reportPath, `\n> ${command} ${args.join(" ")}\n`);
+    appendFileSync(reportPath, result.stdout ?? "");
+    appendFileSync(reportPath, result.stderr ?? "");
+    process.stdout.write(result.stdout ?? "");
+    process.stderr.write(result.stderr ?? "");
+  }
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(
@@ -88,7 +105,15 @@ function checkDockerEndpoint() {
 
 function checkComposeConfig() {
   const config = JSON.parse(docker(...compose, "config", "--format", "json"));
+  const localImageTags = [];
+  let danglingImageIds = new Set();
   requireCondition(config.name === project, "Unexpected Compose project name.");
+  for (const service of Object.values(config.services)) {
+    requireCondition(!service.volumes_from?.length &&
+      (service.volumes ?? []).every(({ type, source }) =>
+        type !== "volume" || !source || Object.hasOwn(config.volumes, source)),
+      "Verification cannot share Docker volumes with other projects.");
+  }
   if (useImages) {
     for (const [service, expected] of Object.entries(applicationImages)) {
       requireCondition(
@@ -96,6 +121,19 @@ function checkComposeConfig() {
           !config.services[service].build,
         `Expected the specified prebuilt image and no build for ${service}.`,
       );
+    }
+  } else {
+    const records = docker("image", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Repository}}:{{.Tag}}")
+      .split(/\r?\n/).map((line) => line.split(" "));
+    const tags = new Set(records.map(([, tag]) => tag));
+    danglingImageIds = new Set(records.filter(([, tag]) => tag === "<none>:<none>").map(([id]) => id));
+    for (const [service, { image, build }] of Object.entries(config.services)) {
+      const tag = `${project}-${service}:latest`;
+      requireCondition(
+        build ? !image && !tags.has(tag) : Boolean(image),
+        `Unexpected image ownership for ${service}.`,
+      );
+      if (build) localImageTags.push(tag);
     }
   }
   const realtime = config.services.realtime.environment;
@@ -203,6 +241,66 @@ function checkComposeConfig() {
     ),
     "The generated Compose project already has containers.",
   );
+  return { config, existingVolumes: new Set(volumes), localImageTags, danglingImageIds };
+}
+
+function verifyProjectVolumes(volumes, existingVolumes) {
+  const ownedVolumes = new Set();
+  for (const [key, { name }] of Object.entries(volumes)) {
+    const { Labels } = JSON.parse(docker("volume", "inspect", name))[0];
+    requireCondition(
+      Labels?.["com.docker.compose.project"] === project &&
+        Labels?.["com.docker.compose.volume"] === key,
+      `Refusing volume teardown for ${name}: unexpected ownership labels.`,
+    );
+    ownedVolumes.add(name);
+  }
+  const containers = docker(...compose, "ps", "--all", "--quiet").split(/\r?\n/).filter(Boolean);
+  for (const { Mounts } of JSON.parse(docker("container", "inspect", ...containers))) {
+    for (const mount of Mounts) {
+      if (mount.Type !== "volume") continue;
+      requireCondition(
+        !existingVolumes.has(mount.Name),
+        `Refusing volume teardown for pre-existing volume ${mount.Name}.`,
+      );
+      ownedVolumes.add(mount.Name);
+    }
+  }
+  return ownedVolumes;
+}
+
+function verifyProjectRemoved(ownedVolumes) {
+  const filter = ["--filter", `label=com.docker.compose.project=${project}`];
+  const volumes = docker("volume", "ls", "--format", "{{.Name}}").split(/\r?\n/);
+  requireCondition(
+    !docker("ps", "--all", "--quiet", ...filter) &&
+      !docker("network", "ls", "--quiet", ...filter) &&
+      !volumes.some((name) => ownedVolumes.has(name)),
+    "Containers, networks or test volumes still exist after Compose down.",
+  );
+}
+
+function resolveApplicationImages() {
+  const images = new Map();
+  for (const [component, image] of [
+    ["BACKEND", applicationImages.init],
+    ["FRONTEND", applicationImages.frontend],
+  ]) {
+    const id = docker("image", "inspect", "--format", "{{.Id}}", image);
+    const expected = process.env[`OBSIDIAN_EXPECTED_${component}_ID`];
+    requireCondition(!expected || id === expected, `Unexpected ${component} image ID for ${image}.`);
+    images.set(image, id);
+    console.log(`Using ${component} ${image} (${id}).`);
+  }
+  return images;
+}
+
+function pullMissingInfrastructure(config) {
+  const missing = Object.entries(config.services)
+    .filter(([service, { image }]) => !Object.hasOwn(applicationImages, service) &&
+      spawnSync("docker", ["image", "inspect", image], { cwd, env: dockerEnv, stdio: "ignore" }).status !== 0)
+    .map(([service]) => service);
+  if (missing.length) run("docker", [...compose, "pull", ...missing]);
 }
 
 function checkFreePort(host, port) {
@@ -226,14 +324,8 @@ function checkFreePort(host, port) {
   });
 }
 
-async function verifyRunningProject() {
+async function verifyRunningProject(imageIds) {
   if (useImages) {
-    const imageIds = new Map(
-      [...new Set(Object.values(applicationImages))].map((image) => [
-        image,
-        docker("image", "inspect", "--format", "{{.Id}}", image),
-      ]),
-    );
     for (const [service, image] of Object.entries(applicationImages)) {
       const container = docker(...compose, "ps", "--all", "--quiet", service);
       requireCondition(
@@ -338,9 +430,17 @@ function resetTestRateLimits() {
 }
 
 let startAttempted = false;
+let passed = false;
+let preflight;
 try {
+  requireCondition(
+    new Set(Object.values(expectedPorts).map(([, port]) => port)).size === Object.keys(expectedPorts).length &&
+      [webPort, mailpitPort].every((port) => Number.isInteger(port) && port > 0 && port < 65536),
+    "Verification ports must be distinct valid TCP ports.",
+  );
   checkDockerEndpoint();
-  checkComposeConfig();
+  preflight = checkComposeConfig();
+  const imageIds = useImages ? resolveApplicationImages() : null;
   await Promise.all(
     Object.values(expectedPorts).flatMap(([, port]) => [
       checkFreePort(loopback, port),
@@ -363,15 +463,20 @@ try {
     "Expected backend test suites were not found.",
   );
 
-  console.log(`Starting a fresh verification project: ${project}`);
+  mkdirSync(reportDir, { recursive: true });
+  appendFileSync(reportPath, `Verification project ${project}\n`);
+  if (useImages) pullMissingInfrastructure(preflight.config);
+  console.log(`Starting a fresh verification project ${project}. Reports are in ${reportDir}.`);
   startAttempted = true;
-  run("docker", [...compose, "up", "-d", useImages ? "--no-build" : "--build"]);
-  await verifyRunningProject();
+  run("docker", [...compose, "up", "-d",
+    ...(useImages ? ["--no-build", "--pull", "never"] : ["--build"])], { report: true });
+  await verifyRunningProject(imageIds);
 
   for (const [index, file] of localTests.entries()) {
     if (index > 0) resetTestRateLimits();
     run(process.execPath, ["--test", "--test-concurrency=1", file], {
       env: testEnv,
+      report: true,
     });
   }
   run("docker", [
@@ -384,27 +489,46 @@ try {
     "node",
     "--test",
     oauth.replaceAll("\\", "/"),
-  ]);
-  if (!process.argv.includes("--api-only")) {
+  ], { report: true });
+  if (!apiOnly) {
     resetTestRateLimits();
     run(process.execPath, ["node_modules/playwright/cli.js", "test"], {
       env: testEnv,
+      report: true,
     });
+    requireCondition(existsSync(join(cwd, "playwright-report", project, "index.html")),
+      "Playwright did not write its HTML report.");
   }
+  appendFileSync(reportPath, "\nVerification passed.\n");
+  passed = true;
   console.log("Verification passed.");
 } catch (error) {
   process.exitCode = 1;
-  console.error(`Verification failed: ${error.message}`);
+  console.error(`Verification failed for ${project}: ${error.message}`);
 } finally {
   if (startAttempted) {
     try {
-      run("docker", [...compose, "stop"]);
-      console.log(
-        `Stopped ${project}; its volumes and artifacts were retained.`,
-      );
+      if (passed && !keepEnvironment) {
+        const { config, existingVolumes, localImageTags, danglingImageIds } = preflight;
+        const ownedVolumes = verifyProjectVolumes(config.volumes, existingVolumes);
+        run("docker", [...compose, "down", "--volumes"], { report: true });
+        verifyProjectRemoved(ownedVolumes);
+        for (const tag of localImageTags) {
+          const id = docker("image", "inspect", "--format", "{{.Id}}", tag);
+          if (!danglingImageIds.has(id)) {
+            run("docker", ["image", "rm", "--no-prune", tag], { report: true });
+          } else {
+            console.log(`Retained ${tag} to preserve the pre-existing untagged image ${id}.`);
+          }
+        }
+        console.log(`Removed ${project}; host reports are in ${reportDir}.`);
+      } else {
+        run("docker", [...compose, "stop"], { report: true });
+        console.log(`Stopped and retained ${project}; host reports are in ${reportDir}.`);
+      }
     } catch (error) {
       process.exitCode = 1;
-      console.error(`Could not stop ${project}: ${error.message}`);
+      console.error(`Could not complete teardown of ${project}: ${error.message}`);
     }
   }
 }

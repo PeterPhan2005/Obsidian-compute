@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { db } from "../src/db.js";
-import { BASE, Client, ORIGIN, shipping, purchase, submit, review } from "./checkout-fixtures.js";
+import { BASE, Client, MAILPIT, ORIGIN, shipping, purchase, submit, review } from "./checkout-fixtures.js";
 import { isolatedServices } from "./isolated-services.js";
 let admin, product, variant;
 async function add(c, v = variant, quantity = 1) {
@@ -19,7 +19,7 @@ async function add(c, v = variant, quantity = 1) {
 }
 async function lastMail(email, subject, notBefore = 0) {
   for (let n = 0; n < 30; n++) {
-    const r = await fetch("http://localhost:8026/api/v1/messages");
+    const r = await fetch(`${MAILPIT}/api/v1/messages`);
     const data = await r.json();
     const mail = data.messages?.find(
       (m) =>
@@ -29,7 +29,7 @@ async function lastMail(email, subject, notBefore = 0) {
     );
     if (mail) {
       const full = await fetch(
-        `http://localhost:8026/api/v1/message/${mail.ID}`,
+        `${MAILPIT}/api/v1/message/${mail.ID}`,
       );
       return full.json();
     }

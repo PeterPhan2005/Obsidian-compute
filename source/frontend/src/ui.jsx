@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, Navigate, Outlet } from "react-router-dom";
 import {
   ArrowUpRight,
@@ -13,13 +14,33 @@ import {
   Star,
   X,
 } from "lucide-react";
-import { useSession, money, date } from "./api";
+import { useSession, money, date, productDetailPath, productDetailQuery } from "./api";
+import { ProductQuickView } from "./product-quick-view";
 export { useSession };
+const loadingMessage = "Loading your next setup…";
+export function Breadcrumbs({ items }) {
+  return (
+    <nav className="breadcrumb" aria-label="Breadcrumb">
+      <ol>
+        {items.map(({ label, to, onClick }, index) => (
+          <li key={index}>
+            {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
+            {to ? (
+              <Link to={to} onClick={onClick}>{label}</Link>
+            ) : (
+              <span aria-current="page">{label}</span>
+            )}
+          </li>
+        ))}
+      </ol>
+    </nav>
+  );
+}
 export function Loading() {
   return (
     <div className="loading" role="status">
       <LoaderCircle className="spin" />
-      <span>Loading your next setup…</span>
+      <span>{loadingMessage}</span>
     </div>
   );
 }
@@ -41,8 +62,8 @@ export function ErrorBox({ error }) {
 }
 export function Notice({ children }) {
   return (
-    <div className="notice">
-      <Check size={17} />
+    <div className="notice" role="status">
+      <Check size={17} aria-hidden="true" />
       {children}
     </div>
   );
@@ -77,7 +98,7 @@ export function PageTitle({ eyebrow, title, children, action }) {
     </div>
   );
 }
-export function Pagination({ meta, onChange, label = "Pagination" }) {
+export function Pagination({ meta, onChange, label = "Pagination", disabled = false }) {
   if (!meta) return null;
   const pages = [
     ...new Set([
@@ -93,8 +114,8 @@ export function Pagination({ meta, onChange, label = "Pagination" }) {
       <button
         type="button"
         aria-label="Previous page"
-        disabled={meta.page <= 1}
-        onClick={() => onChange?.(meta.page - 1)}
+        disabled={disabled || meta.page <= 1}
+        onClick={(event) => onChange?.(meta.page - 1, event.detail === 0)}
       >
         <ChevronLeft size={16} />
       </button>
@@ -105,8 +126,11 @@ export function Pagination({ meta, onChange, label = "Pagination" }) {
             type="button"
             aria-label={`Page ${n}`}
             aria-current={meta.page === n ? "page" : undefined}
+            disabled={disabled}
             className={meta.page === n ? "selected" : ""}
-            onClick={() => onChange?.(n)}
+            onClick={(event) => {
+              if (meta.page !== n) onChange?.(n, event.detail === 0);
+            }}
           >
             {n}
           </button>
@@ -115,8 +139,8 @@ export function Pagination({ meta, onChange, label = "Pagination" }) {
       <button
         type="button"
         aria-label="Next page"
-        disabled={meta.page >= meta.totalPages}
-        onClick={() => onChange?.(meta.page + 1)}
+        disabled={disabled || meta.page >= meta.totalPages}
+        onClick={(event) => onChange?.(meta.page + 1, event.detail === 0)}
       >
         <ChevronRight size={16} />
       </button>
@@ -124,50 +148,179 @@ export function Pagination({ meta, onChange, label = "Pagination" }) {
     </nav>
   );
 }
-export function ProductCard({ product: p }) {
+const maxProductPrefetches = 2;
+let activeProductPrefetches = 0;
+
+function useProductLinkPrefetch(slug) {
+  const client = useQueryClient();
+  const timer = useRef(null);
+  function cancel() {
+    clearTimeout(timer.current);
+    timer.current = null;
+  }
+  useEffect(() => cancel, [slug]);
+
+  function schedule() {
+    if (timer.current !== null) return;
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      const connection = navigator.connection;
+      if (!navigator.onLine || connection?.saveData ||
+          ["slow-2g", "2g"].includes(connection?.effectiveType) ||
+          activeProductPrefetches >= maxProductPrefetches) return;
+      const options = productDetailQuery(slug);
+      const fetchStatus = client.getQueryState(options.queryKey)?.fetchStatus;
+      if (fetchStatus && fetchStatus !== "idle") return;
+      activeProductPrefetches += 1;
+      void client.prefetchQuery(options).finally(() => {
+        activeProductPrefetches -= 1;
+      });
+    }, 220);
+  }
+
+  return {
+    onPointerEnter: (event) => {
+      if (event.pointerType === "mouse") schedule();
+    },
+    onPointerLeave: (event) => {
+      if (!event.currentTarget.matches(":focus-visible")) cancel();
+    },
+    onFocus: (event) => {
+      if (event.currentTarget.matches(":focus-visible")) schedule();
+    },
+    onBlur: (event) => {
+      if (!event.currentTarget.matches(":hover")) cancel();
+    },
+  };
+}
+export function ProductCard({ product: p, linkState, onOpen }) {
+  const prefetch = useProductLinkPrefetch(p.slug);
+  const [viewOpen, setViewOpen] = useState(false);
+  const trigger = useRef(null);
+  const nameId = React.useId();
   return (
-    <Link className="product-card" to={`/products/${p.slug}`}>
-      <div className="product-image">
-        <img
-          src={p.thumbnailUrl}
-          alt={p.imageDetails?.[0]?.alt || p.name}
-          loading="lazy"
+    <div className="product-card-frame">
+      <Link
+        className="product-card"
+        to={productDetailPath(p.slug)}
+        state={linkState}
+        onClick={onOpen}
+        {...prefetch}
+      >
+        <div className="product-image">
+          <img
+            src={p.thumbnailUrl}
+            alt={p.imageDetails?.[0]?.alt || p.name}
+            loading="lazy"
+          />
+          <span className="product-arrow">
+            <ArrowUpRight size={19} />
+          </span>
+          {!p.variants.some((v) => v.isAvailable) && (
+            <span className="stock-label">Sold out</span>
+          )}
+        </div>
+        <div className="product-info">
+          <div className="product-meta">
+            <span>{p.category.name}</span>
+            <span className="rating">
+              <Star size={12} />
+              {p.reviewSummary.averageRating.toFixed(1)}
+            </span>
+          </div>
+          <h3 id={nameId}>{p.name}</h3>
+          <p>{p.shortDescription}</p>
+          <div className="product-price">
+            <span>
+              <small>From </small>
+              {money(p.minPriceVnd)}
+            </span>
+            <span className="variant-count">{p.variants.length} options</span>
+          </div>
+        </div>
+      </Link>
+      <button
+        ref={trigger}
+        className="quick-view-trigger"
+        type="button"
+        aria-describedby={nameId}
+        aria-haspopup="dialog"
+        onClick={() => setViewOpen(true)}
+      >
+        <span>Quick view</span>
+      </button>
+      {viewOpen && (
+        <ProductQuickView
+          slug={p.slug}
+          linkState={linkState}
+          onOpen={onOpen}
+          openerRef={trigger}
+          onDismiss={() => setViewOpen(false)}
         />
-        <span className="product-arrow">
-          <ArrowUpRight size={19} />
-        </span>
-        {!p.variants.some((v) => v.isAvailable) && (
-          <span className="stock-label">Sold out</span>
-        )}
-      </div>
-      <div className="product-info">
-        <div className="product-meta">
-          <span>{p.category.name}</span>
-          <span className="rating">
-            <Star size={12} />
-            {p.reviewSummary.averageRating.toFixed(1)}
-          </span>
-        </div>
-        <h3>{p.name}</h3>
-        <p>{p.shortDescription}</p>
-        <div className="product-price">
-          <span>
-            <small>From </small>
-            {money(p.minPriceVnd)}
-          </span>
-          <span className="variant-count">{p.variants.length} options</span>
-        </div>
-      </div>
-    </Link>
+      )}
+    </div>
   );
 }
-export function ProductGrid({ products }) {
+export function ProductGrid({ products, linkState, onProductOpen }) {
   return (
     <div className="product-grid">
       {products.map((p) => (
-        <ProductCard key={p.id} product={p} />
+        <ProductCard
+          key={p.id}
+          product={p}
+          linkState={linkState}
+          onOpen={onProductOpen}
+        />
       ))}
     </div>
+  );
+}
+export function ProductGridSkeleton({ count }) {
+  return (
+    <>
+      <p className="sr-only" role="status">
+        {loadingMessage}
+      </p>
+      <div className="product-grid store-skeleton" aria-hidden="true">
+        {Array.from({ length: count }, (_, index) => (
+          <div key={index}>
+            <div className="product-image skeleton-block" />
+            <div className="product-info">
+              <div className="skeleton-line" />
+              <div className="skeleton-line" />
+              <div className="skeleton-line" />
+              <div className="skeleton-line" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+export function ProductDetailSkeleton({ breadcrumbs }) {
+  return (
+    <main className="container page">
+      <p className="sr-only" role="status">
+        {loadingMessage}
+      </p>
+      <Breadcrumbs items={breadcrumbs} />
+      <div className="product-detail store-skeleton" aria-hidden="true">
+        <div className="gallery">
+          <div className="main-product-image skeleton-block" />
+          <div className="thumbnails">
+            <div className="skeleton-block" />
+            <div className="skeleton-block" />
+            <div className="skeleton-block" />
+          </div>
+        </div>
+        <div className="skeleton-detail-info">
+          <div className="skeleton-line" />
+          <div className="skeleton-line" />
+          <div className="skeleton-line" />
+          <div className="skeleton-line" />
+        </div>
+      </div>
+    </main>
   );
 }
 export function Status({ value }) {
@@ -365,13 +518,6 @@ export function Guard({ admin = false }) {
       />
     );
   return <Outlet />;
-}
-export function ScrollTop() {
-  const { pathname } = useLocation();
-  useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [pathname]);
-  return null;
 }
 export class ErrorBoundary extends React.Component {
   state = { error: null };

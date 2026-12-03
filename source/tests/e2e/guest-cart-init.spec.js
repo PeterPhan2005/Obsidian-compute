@@ -48,7 +48,8 @@ test(`A delayed first cart read and a concurrent add keep one bag (${fallback ? 
   const { data: placed } = await (await other.request.get("/api/v1/cart")).json();
   expect(placed.itemCount).toBe(1);
   await page.reload();
-  await page.getByRole("link", { name: "Shopping bag", exact: true }).click();
+  await page.getByRole("button", { name: "Shopping bag", exact: true }).click();
+  await page.getByRole("dialog", { name: "Shopping bag" }).getByRole("link", { name: "View cart" }).click();
   await expect(page.getByRole("heading", { name: product.name })).toBeVisible();
   const { data: reloaded } = await (await page.request.get("/api/v1/cart")).json();
   expect(reloaded.id).toBe(placed.id);

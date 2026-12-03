@@ -11,7 +11,7 @@ test.skip(
 test.use({ trace: "off" });
 
 test("Home fills available category slots and keeps fallback pagination in the matching section", async ({ page, baseURL }) => {
-  expect(baseURL).toBe("http://localhost:8081");
+  expect(baseURL).toBe(`http://localhost:${Number(process.env.OBSIDIAN_VERIFY_WEB_PORT ?? 8081)}`);
   const { docker, container } = isolatedServices();
   const identityQuery = "SELECT current_database(), system_identifier FROM pg_control_system()";
   const expectedIdentity = docker(
@@ -101,7 +101,7 @@ test("Home fills available category slots and keeps fallback pagination in the m
 
 test("Saved addresses accept blank phone numbers while checkout still requires one", async ({ page, browser, baseURL }) => {
   expect(baseURL).toBe(BASE);
-  expect(baseURL).toBe("http://localhost:8081");
+  expect(baseURL).toBe(`http://localhost:${Number(process.env.OBSIDIAN_VERIFY_WEB_PORT ?? 8081)}`);
   const account = new Client(baseURL);
   await account.login("alex@example.com", "ObsidianCustomer!2026");
   const street = `Address fixture ${randomUUID()}`;

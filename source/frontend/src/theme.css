@@ -1,0 +1,189 @@
+:root {
+  color-scheme: dark;
+  --canvas: #09090b;
+  --ink: #fafafa;
+  --bright-ink: #fff;
+  --emphasis-ink: #e4e4e7;
+  --secondary-ink: #d4d4d8;
+  --soft-ink: #bcbcc4;
+  --muted: #a1a1aa;
+  --subtle-ink: #92929d;
+  --placeholder-ink: #92929d;
+  --header-surface: #09090bf5;
+  --surface: #131315;
+  --surface-sheet: #141416;
+  --surface-raised: #18181b;
+  --surface-hover: #202023;
+  --surface-selected: #27272a;
+  --surface-strong: #36363b;
+  --surface-inset: #101013;
+  --surface-footer: #0c0c0e;
+  --border: #2b2b2e;
+  --control-border: #3f3f46;
+  --strong-border: #52525b;
+  --selected-border: #a5a5b5;
+  --primary-fill: #fafafa;
+  --primary-ink: #09090b;
+  --primary-hover: #d4d4d8;
+  --selection-fill: #e4e4e7;
+  --focus: #c4b5fd;
+  --focus-glow: #c4b5fd30;
+  --hero-core: #333337;
+  --hero-mid: #19191d;
+  --hero-edge: #0d0d10;
+  --hero-orbit: #ffffff0b;
+  --hero-dot-halo: #d4d4d880;
+  --hero-glow: #17171c;
+  --hero-shadow: #000a;
+  --drawer-scrim: #0009;
+  --product-shadow: #0005;
+  --skeleton-base: #242428;
+  --skeleton-glint: #424249;
+  --feedback-success: #12623b;
+  --success-surface: #14532d30;
+  --success-border: #275c3a;
+  --success-ink: #a7f3d0;
+  --warning-surface: #3b331c;
+  --warning-ink: #e0c57b;
+  --info-surface: #252b41;
+  --info-ink: #a5b4fc;
+  --error-surface: #451a1a55;
+  --error-border: #7f3030;
+  --error-ink: #fca5a5;
+  --positive-chip: #1e3328;
+  --positive-ink: #9ac5ab;
+  --complete-chip: #23372a;
+  --complete-ink: #a7d7b0;
+  --negative-chip: #3e2424;
+  --chart-grid: #27272a;
+  --chart-axis: #71717a;
+  --chart-cursor: #ffffff12;
+  --chart-series-1: #e4e4e7;
+  --chart-series-2: #818cf8;
+  --chart-series-3: #a1a1aa;
+  --chart-series-4: #2dd4bf;
+  --chart-series-5: #fbbf24;
+  --chart-series-6: #fb7185;
+  --chart-series-7: #38bdf8;
+  --chart-series-8: #c084fc;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --canvas: #f6f6f7;
+  --ink: #19191f;
+  --bright-ink: #101015;
+  --emphasis-ink: #2e2e37;
+  --secondary-ink: #33333e;
+  --soft-ink: #474752;
+  --muted: #545460;
+  --subtle-ink: #60606d;
+  --placeholder-ink: #656572;
+  --header-surface: #f6f6f7f5;
+  --surface: #fff;
+  --surface-sheet: #fff;
+  --surface-raised: #eeeef1;
+  --surface-hover: #e6e6eb;
+  --surface-selected: #dddde4;
+  --surface-strong: #d3d3dd;
+  --surface-inset: #fff;
+  --surface-footer: #eeeef1;
+  --border: #d7d7df;
+  --control-border: #83838f;
+  --strong-border: #646472;
+  --selected-border: #585868;
+  --primary-fill: #25252e;
+  --primary-ink: #fff;
+  --primary-hover: #444451;
+  --selection-fill: #25252e;
+  --focus: #642bb8;
+  --focus-glow: #642bb82a;
+  --hero-core: #d5d5df;
+  --hero-mid: #e5e5ed;
+  --hero-edge: #f0f0f3;
+  --hero-orbit: #23233914;
+  --hero-dot-halo: #47475250;
+  --hero-glow: #e4e4ec;
+  --hero-shadow: #28283956;
+  --drawer-scrim: #23233972;
+  --product-shadow: #28283933;
+  --skeleton-base: #e4e4eb;
+  --skeleton-glint: #fafafd;
+  --feedback-success: #95dfb1;
+  --success-surface: #edf8f0;
+  --success-border: #55916d;
+  --success-ink: #175938;
+  --warning-surface: #fff2d6;
+  --warning-ink: #724b07;
+  --info-surface: #ebeafd;
+  --info-ink: #463c9c;
+  --error-surface: #fff0ef;
+  --error-border: #b5575b;
+  --error-ink: #8a2830;
+  --positive-chip: #e5f5ea;
+  --positive-ink: #215e3e;
+  --complete-chip: #e2f3e8;
+  --complete-ink: #17623a;
+  --negative-chip: #fae4e4;
+  --chart-grid: #d7d7df;
+  --chart-axis: #747483;
+  --chart-cursor: #25252e12;
+  --chart-series-1: #383846;
+  --chart-series-2: #4a469f;
+  --chart-series-3: #68596a;
+  --chart-series-4: #076454;
+  --chart-series-5: #86500a;
+  --chart-series-6: #a5314e;
+  --chart-series-7: #126083;
+  --chart-series-8: #712c9f;
+}
+
+.theme-toggle {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+}
+
+@media (max-width: 399px) {
+  .header-inner {
+    padding-inline: 14px;
+    gap: 10px;
+  }
+}
+
+@media (max-width: 360px) {
+  .header-inner {
+    gap: 8px;
+  }
+
+  .header-actions {
+    gap: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme-transition] {
+    transition:
+      background-color 300ms ease,
+      color 300ms ease;
+  }
+
+  :root[data-theme-transition] :where(
+    .announcement,
+    .site-header,
+    .footer,
+    .panel,
+    .metric,
+    .recommendation-form,
+    .recommendation-result,
+    .table-wrap,
+    th,
+    .segmented,
+    .sandbox-banner
+  ) {
+    transition:
+      background-color 300ms ease,
+      border-color 300ms ease,
+      color 300ms ease;
+  }
+}

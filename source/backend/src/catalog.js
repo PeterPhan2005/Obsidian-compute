@@ -103,22 +103,24 @@ export async function listProducts(input = {}, admin = false, onSearchBackend) {
   );
   if (admin) return listProductRows(db, q, page, pageSize, admin, null);
 
-  const keyword = q.q?.trim();
+  let keyword;
   let matches = null;
-  if (keyword) {
-    matches = await searchProductText(keyword);
+  if (q.q?.trim()) {
+    const { rows } = await db.raw("SELECT product_search_text(?) AS keyword", [q.q]);
+    keyword = rows[0].keyword;
+    if (keyword) matches = await searchProductText(keyword);
     onSearchBackend?.(matches ? "elasticsearch" : "postgresql");
-    if (matches?.length === 0) {
+    if (!keyword || matches?.length === 0) {
       return { data: [], meta: meta(page, pageSize, 0), filters: { selected: q } };
     }
   }
   return db.transaction(
-    (conn) => listProductRows(conn, q, page, pageSize, admin, matches),
+    (conn) => listProductRows(conn, q, page, pageSize, admin, matches, keyword),
     { isolationLevel: "repeatable read", readOnly: true },
   );
 }
 
-async function listProductRows(conn, q, page, pageSize, admin, matches) {
+async function listProductRows(conn, q, page, pageSize, admin, matches, keyword) {
   const query = conn("products as p")
     .join("categories as c", "c.id", "p.category_id")
     .joinRaw(
@@ -154,7 +156,22 @@ async function listProductRows(conn, q, page, pageSize, admin, matches) {
       "JOIN unnest(?::uuid[], ?::float8[]) AS search_match(product_id, score) ON search_match.product_id = p.id",
       [matches.map((hit) => hit._id), matches.map((hit) => hit._score)],
     );
-  } else if (q.q)
+  } else if (keyword) {
+    query
+      .joinRaw(`
+        CROSS JOIN LATERAL (SELECT product_search_text(p.name) AS name) AS search_name
+        CROSS JOIN LATERAL (SELECT concat_ws(' ', search_name.name,
+          product_search_text(p.brand), product_search_text(p.short_description),
+          product_search_tags(p.tags)
+        ) AS document) AS search_words
+      `)
+      .whereRaw(`
+        NOT EXISTS (
+          SELECT 1 FROM unnest(?::text[]) AS terms(term)
+          WHERE strpos(' ' || search_words.document, ' ' || term) = 0
+        )
+      `, [keyword.split(" ")]);
+  } else if (admin && q.q)
     query.whereRaw(
       "(p.name || ' ' || p.brand || ' ' || p.short_description || ' ' || p.tags::text) ILIKE ?",
       [`%${q.q.replace(/[\\%_]/g, "\\$&")}%`],
@@ -175,7 +192,17 @@ async function listProductRows(conn, q, page, pageSize, admin, matches) {
     query.orderByRaw("COALESCE(sales.sold,0) DESC");
   else if (sort === "relevance" && matches)
     query.orderBy("search_match.score", "desc");
-  else if (sort === "relevance" && q.q)
+  else if (sort === "relevance" && keyword)
+    query.orderByRaw(`
+      (SELECT count(*) FROM unnest(?::text[]) AS terms(term)
+        WHERE strpos(' ' || search_words.document || ' ', ' ' || term || ' ') > 0
+      ) DESC,
+      (strpos(' ' || search_name.name || ' ', ' ' || ? || ' ') > 0) DESC,
+      (SELECT count(*) FROM unnest(?::text[]) AS terms(term)
+        WHERE strpos(' ' || search_name.name, ' ' || term) > 0
+      ) DESC
+    `, [keyword.split(" "), keyword, keyword.split(" ")]);
+  else if (sort === "relevance" && admin && q.q)
     query.orderByRaw("CASE WHEN p.name ILIKE ? THEN 0 ELSE 1 END", [
       `%${q.q}%`,
     ]);

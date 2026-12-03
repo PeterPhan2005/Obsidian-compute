@@ -21,8 +21,26 @@ test("Best Sellers visualizes the existing ranking and quantities at mobile widt
   page,
 }) => {
   await page.setViewportSize({ width: 375, height: 900 });
-  await loginAsAdmin(page);
   const endpoint = "/api/v1/admin/dashboard/summary";
+  const release = Promise.withResolvers();
+  await page.route(`**${endpoint}`, async (route) => {
+    await release.promise;
+    await route.continue();
+  });
+  let skeletonHeight;
+  try {
+    await loginAsAdmin(page);
+    const skeleton = page.locator(".chart.skeleton-block");
+    await expect(skeleton).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Revenue this year" })).toBeVisible();
+    expect(await page.locator(".dashboard-metric-skeleton").count()).toBe(4);
+    skeletonHeight = await skeleton.evaluate((element) => element.offsetHeight);
+  } finally {
+    release.resolve();
+  }
+  const loadedChart = page.locator(".chart:not(.skeleton-block)").first();
+  await expect(loadedChart).toBeVisible();
+  await expect.poll(() => loadedChart.evaluate((element) => element.offsetHeight)).toBe(skeletonHeight);
   const response = await page.request.get(endpoint);
   expect(response.ok()).toBe(true);
   const { data } = await response.json();
@@ -61,6 +79,22 @@ test("Hidden revenue tooltip does not overflow after resizing the dashboard", as
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(() => {
+    const samples = [];
+    window.revenueBarHeights = samples;
+    new MutationObserver(() => {
+      const bars = document.querySelectorAll(".chart .recharts-bar-rectangle path");
+      if (bars.length !== 3) return;
+      const height = bars[2].getBBox().height;
+      if (height > 0 && height !== samples.at(-1)) samples.push(height);
+    }).observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["d"],
+    });
+  });
   await page.route("**/api/v1/admin/dashboard/summary", (route) =>
     route.fulfill({
       json: {
@@ -88,9 +122,16 @@ test("Hidden revenue tooltip does not overflow after resizing the dashboard", as
   const chart = panel.getByRole("application");
   const bars = panel.locator(".recharts-bar-rectangle path");
   const tooltip = panel.locator(".recharts-tooltip-wrapper");
+  const readBarHeights = () => page.evaluate(() => window.revenueBarHeights);
+  const tooltipTransition = () => tooltip.evaluate((element) => element.style.transition);
   await expect(bars).toHaveCount(3);
+  await expect.poll(async () => {
+    const heights = await readBarHeights();
+    return Math.min(...heights) < Math.max(...heights) * 0.8;
+  }).toBe(true);
   await bars.last().hover();
   await expect(tooltip).toBeVisible();
+  await expect.poll(tooltipTransition).toMatch(/^transform /);
   await expect(tooltip).toContainText("2026-03");
   await expect(tooltip).toContainText("3,000,000₫");
   await page.mouse.move(0, 0);
@@ -126,6 +167,14 @@ test("Hidden revenue tooltip does not overflow after resizing the dashboard", as
   await chart.press("ArrowRight");
   await expect(tooltip).toBeVisible();
   await expect(tooltip).toContainText("3,000,000₫");
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(tooltipTransition).toBe("");
+  await page.reload();
+  await expect(bars).toHaveCount(3);
+  const reducedHeights = await readBarHeights();
+  expect(reducedHeights.length).toBeGreaterThan(0);
+  expect(Math.min(...reducedHeights)).toBeGreaterThan(Math.max(...reducedHeights) * 0.8);
 });
 
 test("Advanced Dashboard displays category counts and named sales across calendar periods", async ({

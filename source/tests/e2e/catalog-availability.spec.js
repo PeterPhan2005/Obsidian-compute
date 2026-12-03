@@ -10,7 +10,7 @@ test.skip(
 );
 
 async function createProduct(baseURL) {
-  expect(baseURL).toBe("http://localhost:8081");
+  expect(baseURL).toBe(`http://localhost:${Number(process.env.OBSIDIAN_VERIFY_WEB_PORT ?? 8081)}`);
   const admin = new Client(baseURL);
   await admin.login();
   const categories = await admin.request("/categories");
@@ -135,6 +135,7 @@ test("A cart quantity above remaining inventory can be reduced and reviewed", as
     ).toBeVisible();
     await expect(decrease).toBeDisabled();
     await expect(increase).toBeDisabled();
+    await expect(page.getByRole("link", { name: "Continue to checkout" })).toHaveCount(0);
     await page.getByRole("button", { name: `Remove ${product.name}` }).click();
     await expect(page.getByText(/Your bag is empty/)).toBeVisible();
   } finally {
@@ -143,6 +144,42 @@ test("A cart quantity above remaining inventory can be reduced and reviewed", as
       "DELETE",
     );
     expect(archive.status).toBe(204);
+  }
+});
+
+test("A full bag line follows the quantity limit and cannot be updated after archive", async ({
+  page,
+  baseURL,
+}) => {
+  const { admin, product } = await createProduct(baseURL);
+  const variant = product.variants[0];
+  const productAdminPath = `/admin/products/${product.id}`;
+  let archived = false;
+  try {
+    await setStock(admin, variant, 1200);
+    await page.goto(`/products/${product.slug}`);
+    await page.getByLabel("Quantity", { exact: true }).fill("999");
+    await page.getByRole("button", { name: "Add to bag" }).click();
+    await page.getByRole("link", { name: "View your bag" }).click();
+    const row = page.locator(".cart-item").filter({ hasText: product.name });
+    await expect(row.locator(".quantity span")).toHaveText("999");
+    await expect(row.getByRole("button", { name: /Increase/ })).toBeDisabled();
+    await expect(row.getByRole("button", { name: /Decrease/ })).toBeEnabled();
+
+    const guest = new Client(baseURL);
+    expect((await guest.request("/cart")).status).toBe(200);
+    const added = await guest.request("/cart/items", "POST", { variantId: variant.id, quantity: 2 });
+    expect(added.status).toBe(200);
+    const itemId = added.body.data.items[0].id;
+    expect((await admin.request(productAdminPath, "DELETE")).status).toBe(204);
+    archived = true;
+    const rejected = await guest.request(`/cart/items/${itemId}`, "PATCH", { quantity: 1 });
+    expect(rejected.status).toBe(409);
+    expect(rejected.body.error.code).toBe("INSUFFICIENT_STOCK");
+    const cart = await guest.request("/cart");
+    expect(cart.body.data.items).toMatchObject([{ id: itemId, quantity: 2, availableStock: 0 }]);
+  } finally {
+    if (!archived) expect((await admin.request(productAdminPath, "DELETE")).status).toBe(204);
   }
 });
 

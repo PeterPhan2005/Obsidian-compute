@@ -147,7 +147,17 @@ export function allocatedItems(order, items) {
     };
   });
 }
-function metrics(orders, items, byCategory = new Map()) {
+function groupItemsByOrder(items) {
+  const groups = new Map();
+  for (const item of items) {
+    const group = groups.get(item.order_id);
+    if (group) group.push(item);
+    else groups.set(item.order_id, [item]);
+  }
+  return groups;
+}
+
+function metrics(orders, itemsByOrder, byCategory = new Map()) {
   const total = empty(),
     products = new Set();
   // The newest sale in the selected range supplies the display name. The
@@ -157,10 +167,7 @@ function metrics(orders, items, byCategory = new Map()) {
   );
   for (const o of newestFirst) {
     total.ordersSold++;
-    for (const i of allocatedItems(
-      o,
-      items.filter((i) => i.order_id === o.id),
-    )) {
+    for (const i of allocatedItems(o, itemsByOrder.get(o.id) ?? [])) {
       total.revenueVnd += i.revenueVnd;
       total.grossProfitVnd += i.grossProfitVnd;
       total.unitsSold += i.quantity;
@@ -191,16 +198,19 @@ function metrics(orders, items, byCategory = new Map()) {
   return total;
 }
 export async function analytics(q, conn = db) {
+  if (conn === db) return readSnapshot((snapshot) => analytics(q, snapshot));
   const r = timeRange(q);
   const all = await conn("orders")
     .where("created_at", ">=", r.previousStart.toJSDate())
     .where("created_at", "<", r.end.toJSDate());
   const items = all.length
-    ? await conn("order_items").whereIn(
-        "order_id",
-        all.map((o) => o.id),
-      )
+    ? await conn("order_items as i")
+        .join("orders as o", "o.id", "i.order_id")
+        .where("o.created_at", ">=", r.previousStart.toJSDate())
+        .where("o.created_at", "<", r.end.toJSDate())
+        .select("i.*")
     : [];
+  const itemsByOrder = groupItemsByOrder(items);
   const current = all.filter(
     (o) => new Date(o.created_at) >= r.start.toJSDate(),
   );
@@ -228,7 +238,7 @@ export async function analytics(q, conn = db) {
             ? cursor.toFormat("yyyy-MM")
             : cursor.toISODate();
     const categories = new Map();
-    const bucketMetrics = metrics(orders, items, categories);
+    const bucketMetrics = metrics(orders, itemsByOrder, categories);
     series.push({
       bucket,
       ...bucketMetrics,
@@ -245,7 +255,7 @@ export async function analytics(q, conn = db) {
     cursor = next;
   }
   const byCategory = new Map();
-  const totals = metrics(current, items, byCategory);
+  const totals = metrics(current, itemsByOrder, byCategory);
   return {
     period: r.period,
     groupBy: r.groupBy,
@@ -258,7 +268,7 @@ export async function analytics(q, conn = db) {
       to: r.previousEnd.minus({ days: 1 }).toISODate(),
     },
     totals,
-    previousTotals: metrics(previous, items),
+    previousTotals: metrics(previous, itemsByOrder),
     series,
     byCategory: [...byCategory.values()],
   };
@@ -269,8 +279,8 @@ export function summary(days = 30) {
 
 async function summaryRows(conn, days) {
   const orders = await conn("orders");
-  const items = await conn("order_items");
-  const totals = metrics(orders, items);
+  const itemsByOrder = groupItemsByOrder(await conn("order_items"));
+  const totals = metrics(orders, itemsByOrder);
   const customers = conn("users").where({ role: "CUSTOMER" }).count();
   const { count: totalUsers } = await customers.clone().first();
   const { count: newUsers } = await customers
@@ -278,10 +288,7 @@ async function summaryRows(conn, days) {
     .first();
   const products = {};
   for (const o of orders)
-    for (const i of allocatedItems(
-      o,
-      items.filter((i) => i.order_id === o.id),
-    )) {
+    for (const i of allocatedItems(o, itemsByOrder.get(o.id) ?? [])) {
       const p = (products[i.product_id] ||= {
         productId: i.product_id,
         name: i.name_snapshot,

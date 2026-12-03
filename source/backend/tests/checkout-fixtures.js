@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
 export const BASE = process.env.TEST_BASE_URL || "http://localhost:8081";
-export const ORIGIN = "http://localhost:8081";
+export const ORIGIN = BASE;
+export const MAILPIT = process.env.TEST_MAILPIT_URL || "http://localhost:8026";
 export class Client {
   constructor(base = BASE) {
     this.base = base;

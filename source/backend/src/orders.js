@@ -172,6 +172,14 @@ async function lockCheckoutKey(tx, key) {
   await tx.raw("SELECT pg_advisory_xact_lock(hashtext(?))", [`checkout:${key}`]);
 }
 
+function orderReceiptToken(order, key) {
+  // Existing sandbox references preserve the exact spelling used to sign the receipt.
+  const reference = order.payment_reference;
+  const originalKey = reference?.startsWith("sandbox_") && reference.slice("sandbox_".length);
+  const receiptKey = originalKey && originalKey.toLowerCase() === key ? originalKey : key;
+  return keyedHash(`receipt:${receiptKey}:${order.id}`);
+}
+
 export function shopRoutes(limiter) {
   const router = Router();
   router.get("/cart", async (req, res) =>
@@ -223,14 +231,21 @@ export function shopRoutes(limiter) {
         .where({ id: req.params.itemId, cart_id: cart.id })
         .first();
       check(item, 404, "NOT_FOUND", "Cart item not found.");
-      const v = await tx("product_variants")
-        .where({ id: item.variant_id })
+      const v = await tx("product_variants as v")
+        .join("products as p", "p.id", "v.product_id")
+        .where("v.id", item.variant_id)
+        .select(
+          "v.stock",
+          "v.is_active as variant_active",
+          "p.is_active as product_active",
+        )
         .first();
+      const availableStock = v?.variant_active && v.product_active ? v.stock : 0;
       check(
-        v.is_active && b.quantity <= v.stock,
+        b.quantity <= availableStock,
         409,
         "INSUFFICIENT_STOCK",
-        `Only ${v.stock} available.`,
+        `Only ${availableStock} available.`,
       );
       await tx("cart_items")
         .where({ id: item.id })
@@ -305,7 +320,7 @@ export function shopRoutes(limiter) {
     "/checkout/recovery",
     limiter("checkout-recovery", 30, 60),
     async (req, res) => {
-      const key = id.parse(req.get("Idempotency-Key"));
+      const key = id.parse(req.get("Idempotency-Key")).toLowerCase();
       const resolvedCart = await resolveCart(req, res, { create: false });
       res.set("Cache-Control", "no-store");
       const result = await db.transaction(async (tx) => {
@@ -313,14 +328,15 @@ export function shopRoutes(limiter) {
         await lockCheckoutKey(tx, key);
         const cart = resolvedCart && (await lockCart(resolvedCart, tx));
         if (!cart) return { state: "unconfirmed" };
-        const previous = await tx("checkout_idempotency")
-          .where({ key, cart_id: cart.id })
-          .first("order_id");
-        if (!previous) return { state: "unconfirmed" };
+        const order = await tx("checkout_idempotency as c")
+          .join("orders as o", "o.id", "c.order_id")
+          .where({ "c.key": key, "c.cart_id": cart.id })
+          .first("o.id", "o.payment_reference");
+        if (!order) return { state: "unconfirmed" };
 
-        const receiptToken = keyedHash(`receipt:${key}:${previous.order_id}`);
+        const receiptToken = orderReceiptToken(order, key);
         const receipt = await tx("receipt_tokens")
-          .where({ order_id: previous.order_id, token_hash: hash(receiptToken) })
+          .where({ order_id: order.id, token_hash: hash(receiptToken) })
           .where("expires_at", ">", new Date())
           .first("order_id");
         return receipt
@@ -342,7 +358,7 @@ export function shopRoutes(limiter) {
       );
       const { demoPaymentToken, demoPaymentOutcome, reviewedQuote, ...b } =
         orderSchema.parse(req.body);
-      const key = id.parse(req.get("Idempotency-Key"));
+      const key = id.parse(req.get("Idempotency-Key")).toLowerCase();
       const resolvedCart = await resolveCart(req, res, { create: false });
       const paymentApproved = demoPaymentToken === "DEMO-APPROVE";
       const tokenOutcome = paymentApproved ? "success" : "failure";
@@ -377,7 +393,7 @@ export function shopRoutes(limiter) {
             .first();
           return {
             order: await orderDto(row, tx),
-            receiptToken: keyedHash(`receipt:${key}:${row.id}`),
+            receiptToken: orderReceiptToken(row, key),
           };
         }
         check(
@@ -610,7 +626,7 @@ export function shopRoutes(limiter) {
           request_hash: requestHash,
           order_id: order.id,
         });
-        const receiptToken = keyedHash(`receipt:${key}:${order.id}`);
+        const receiptToken = orderReceiptToken(order, key);
         await tx("receipt_tokens").insert({
           order_id: order.id,
           token_hash: hash(receiptToken),

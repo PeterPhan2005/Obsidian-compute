@@ -1,0 +1,15 @@
+html:has(.store-dialog:modal) {
+  overflow: hidden;
+  padding-inline-end: var(--dialog-scrollbar-available, 0px);
+}
+
+.store-dialog {
+  color: var(--ink);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  overscroll-behavior: contain;
+}
+
+.store-dialog::backdrop {
+  background: var(--drawer-scrim);
+}

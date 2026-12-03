@@ -24,17 +24,37 @@ function cosine(a, b) {
   return a.reduce((score, value, index) => score + value * b[index], 0);
 }
 
-self.onmessage = async ({ data: { query, candidates } }) => {
+let queued;
+let running = false;
+
+self.onmessage = ({ data }) => {
+  queued = data;
+  if (running) self.postMessage({ requestId: data.requestId, status: "queued" });
+  else void processRequests();
+};
+
+async function processRequests() {
+  running = true;
+  // Keep ONNX inference serial and skip requests superseded while it was busy.
+  while (queued) {
+    const request = queued;
+    queued = undefined;
+    await rankRequest(request);
+  }
+  running = false;
+}
+
+async function rankRequest({ requestId, query, candidates, expandMatches }) {
   try {
     if (!extractor) {
-      self.postMessage({ status: "loading" });
+      self.postMessage({ requestId, status: "loading" });
       extractor = await pipeline("feature-extraction", MODEL_ID, {
         device: "wasm",
         dtype: "q8",
         session_options: { enableCpuMemArena: false, enableMemPattern: false },
       });
     }
-    self.postMessage({ status: "ranking" });
+    self.postMessage({ requestId, status: "ranking" });
     const [queryVector] = (await extractor(query, options)).tolist();
     const texts = [
       ...new Set(
@@ -84,11 +104,12 @@ self.onmessage = async ({ data: { query, candidates } }) => {
         : ranked
             .filter(
               ({ category, score }) =>
-                category === best.category && score >= best.score - 0.055,
+                category === best.category &&
+                (expandMatches || score >= best.score - 0.055),
             )
             .map(({ id }) => id);
-    self.postMessage({ status: "done", ids });
+    self.postMessage({ requestId, status: "done", ids });
   } catch {
-    self.postMessage({ status: "failed" });
+    self.postMessage({ requestId, status: "failed" });
   }
-};
+}

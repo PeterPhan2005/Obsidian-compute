@@ -130,6 +130,15 @@ test("Guest checkout preserves stock when Admin saves an already open product fo
   await page.getByLabel("Ward", { exact: true }).fill("Ben Nghe");
   await page.getByLabel("District", { exact: true }).fill("District 1");
   await page.getByLabel("City", { exact: true }).fill("Ho Chi Minh City");
+  const themeToggle = page.getByRole("button", { name: "Light mode" });
+  await themeToggle.click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.getByLabel("Full name", { exact: true })).toHaveValue(
+    "Browser Customer",
+  );
+  await expect(page.getByLabel("Street address", { exact: true })).toHaveValue(
+    "12 Nguyen Hue",
+  );
   await page.getByRole("button", { name: "Continue to payment" }).click();
   const payment = page.getByLabel("Test payment code");
   const review = page.getByRole("button", { name: "Review order" });
@@ -153,6 +162,12 @@ test("Guest checkout preserves stock when Admin saves an already open product fo
   await expect(page.getByText(/Discount applied/)).toBeVisible();
   await page.getByRole("button", { name: "Review order" }).click();
   await page.getByRole("button", { name: "Place order & pay" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Order placed" }),
+  ).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await themeToggle.click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(
     page.getByRole("heading", { name: "Order placed" }),
   ).toBeVisible();
