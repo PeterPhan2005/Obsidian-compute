@@ -137,6 +137,7 @@ test("Saved addresses accept blank phone numbers while checkout still requires o
     const { data: saved } = await response.json();
     addressId = saved.id;
     expect(saved.phone).toBeNull();
+    await expect(page.getByRole("heading", { name: "A new destination", exact: true })).toHaveCount(0);
 
     const card = page.locator(".address-card").filter({ hasText: street });
     await expect(card.getByText("No phone saved")).toBeVisible();

@@ -135,11 +135,7 @@ function Chart({ data, keys, moneyValues = false, stacked = false, animate }) {
             tickLine={false}
             allowDecimals={moneyValues}
             tickFormatter={(v) =>
-              moneyValues
-                ? v >= 1000000
-                  ? `${(v / 1000000).toFixed(0)}m`
-                  : v
-                : v
+              moneyValues && v >= 1_000_000 ? `${v / 1_000_000}m` : v
             }
           />
           <Tooltip

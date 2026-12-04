@@ -25,7 +25,7 @@ const moneyAmount = String.raw`(\d+(?:[.,]\d+)*)(?:\s*(trieu|million|mil|tr|m|ng
 const unresolvedMoney =
   /\b\d+(?:[.,]\d+)*\s*(?:vnd|usd|eur|dong|trieu|million|nghin|ngan|thousand)\b|\b\d[\d.,]*\s*₫|[$€£]\s*\d/;
 const priceBoundary = new RegExp(
-  String.raw`\b(khong vuot qua|khong qua|toi da|it nhat|at (?:most|least)|no (?:more|less) than|not exceeding|up to|duoi|thap hon|it hon|cao hon|nhieu hon|tren|tu|under|below|over|above|less than|more than|(?:maximum|max|minimum|min)(?: (?:budget|price))?|budget|ngan sach)\s*(?:of\s+)?[:=]?\s*${moneyAmount}`,
+  String.raw`\b(?:(?:that\s+)?cost(?:ing|s)?\s+)?(khong vuot qua|khong qua|toi da|it nhat|at (?:most|least)|no (?:more|less) than|not exceeding|up to|duoi|thap hon|it hon|cao hon|nhieu hon|tren|tu|under|below|over|above|less than|more than|(?:maximum|max|minimum|min)(?: (?:budget|price))?|budget|ngan sach)\s*(?:of\s+)?[:=]?\s*${moneyAmount}`,
   "g",
 );
 const lowerBounds =
@@ -33,9 +33,10 @@ const lowerBounds =
 const exclusiveBounds =
   /^(?:duoi|thap hon|it hon|cao hon|nhieu hon|tren|under|below|over|above|less than|more than)$/;
 const descending =
-  /\b(?:mac nhat|dat nhat|gia cao nhat|most expensive|highest[ -]priced|highest price)\b/g;
+  /\b(?:(?:tu\s+)?(?:dat|mac|cao)\s+(?:den|toi)\s+(?:re|thap)|mac nhat|dat nhat|gia cao nhat|(?:from\s+(?:the\s+)?)?(?:most expensive|highest[ -]priced|highest price)(?:\s+first)?)\b/g;
 const ascending =
-  /\b(?:re nhat|gia thap nhat|cheapest|lowest[ -]priced|lowest price)\b/g;
+  /\b(?:(?:tu\s+)?(?:re|thap)\s+(?:den|toi)\s+(?:dat|mac|cao)|re nhat|gia thap nhat|(?:from\s+(?:the\s+)?)?(?:cheapest|lowest[ -]priced|lowest price)(?:\s+first)?)\b/g;
+const orderingCommand = /^\s*(?:rank|sort|order|sap xep|xep hang)\b/g;
 const englishFraming =
   /\b(?:in stock|available|please|kindly|recommend(?:ations?)?|suggest(?:ions?)?|give|show|see|find|list|pick|choose|select|help|looking|searching|need|want|like|get|have|has|do|does|would|could|can|is|are|there|some|any|you|i(?:['’](?:d|m))?|we(?:['’](?:d|re))?|me|my|the|a|an|of|with|and|for|that|which|priced?)\b/g;
 const vietnameseFraming =
@@ -201,6 +202,7 @@ export function recommendationIntent(query, categories, category, maxPrice) {
     });
   }
   if (invalid) return { problem: "clarify" };
+  if (intent.order) consume(orderingCommand, () => true);
 
   const matches = new Set();
   const categoryTerms = [

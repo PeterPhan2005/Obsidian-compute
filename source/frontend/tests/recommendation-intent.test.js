@@ -52,6 +52,11 @@ test("extracts bilingual count, category and price order without sending sort-on
     ["Top 3 laptop re nhat", 3, "laptop", "asc"],
     ["5 lowest-priced monitors", 5, "monitor", "asc"],
     ["Gợi ý 4 card màn hình giá thấp nhất", 4, "gpu", "asc"],
+    ["Rank four notebooks from lowest price", 4, "laptop", "asc"],
+    ["Sort three monitors from the highest price", 3, "monitor", "desc"],
+    ["Find five laptops, cheapest first", 5, "laptop", "asc"],
+    ["Từ rẻ đến đắt, laptop rẻ nhất", 3, "laptop", "asc"],
+    ["Sắp xếp bốn màn hình từ đắt đến rẻ", 4, "monitor", "desc"],
     ["100 cheapest laptops", 100, "laptop", "asc"],
     ["Recommend 5 monitors", 5, "monitor", undefined],
   ]) {
@@ -80,6 +85,15 @@ test("keeps original language for usage and defaults to three", () => {
     intent("Tôi cần laptop nhẹ không chỉ để làm việc mà còn để đi xa")
       .semanticQuery,
   );
+  assert.equal(
+    intent("Find four notebooks costing less than 30000000 VND for photo editing")
+      .semanticQuery,
+    "notebooks for photo editing",
+  );
+  assert.equal(
+    intent("Rank four notebooks for road trips from lowest price").semanticQuery,
+    "notebooks for road trips",
+  );
 });
 
 test("quantity generalizes by its relationship to a product noun or counting marker", () => {
@@ -94,6 +108,8 @@ test("quantity generalizes by its relationship to a product noun or counting mar
     ],
     ["BỐN LAPTOP DƯỚI 30 TRIỆU", 4, "laptop", 29_999_999],
     ["Find 4 laptops priced below 30 million VND", 4, "laptop", 29_999_999],
+    ["Show 4 notebooks costing less than 30000000 VND", 4, "laptop", 29_999_999],
+    ["Find two monitors that cost at most 5 million VND", 2, "monitor", 5_000_000],
     ["I need four laptops below 30000000 VND", 4, "laptop", 29_999_999],
     ["Could you pick twenty-one laptops?", 21, "laptop", undefined],
     ["Laptops, quantity: five", 5, "laptop", undefined],

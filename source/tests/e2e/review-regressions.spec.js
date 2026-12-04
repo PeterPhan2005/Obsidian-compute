@@ -66,6 +66,82 @@ test("Rating prevents overlapping writes and keeps saved feedback scoped to its 
   }
 });
 
+test("An earlier address save cannot discard a new editor or its draft", async ({ page }) => {
+  await mockCustomer(page);
+  const refetch = Promise.withResolvers();
+  let address;
+  let holdCart = false;
+  const updates = [];
+  await page.route("**/api/v1/cart", async (route) => {
+    if (holdCart) await refetch.promise;
+    await route.fulfill({ json: { data: emptyCart } });
+  });
+  await page.route("**/api/v1/me/addresses", (route) => {
+    if (route.request().method() === "POST") {
+      address = { id: "created-address", ...route.request().postDataJSON() };
+      holdCart = true;
+      return route.fulfill({ status: 201, json: { data: address } });
+    }
+    return route.fulfill({ json: { data: address ? [address] : [] } });
+  });
+  await page.route("**/api/v1/me/addresses/created-address", (route) => {
+    const update = route.request().postDataJSON();
+    updates.push(update);
+    if (updates.length === 1) {
+      return route.fulfill({
+        status: 422,
+        json: { error: { code: "ADDRESS_INVALID", message: "Address could not be saved." } },
+      });
+    }
+    address = { ...address, ...update };
+    return route.fulfill({ json: { data: address } });
+  });
+
+  const street = page.getByLabel("Street address", { exact: true });
+  const save = page.getByRole("button", { name: "Save address" });
+  const edit = page.getByRole("heading", { name: "Edit address", exact: true });
+  try {
+    await page.goto("/account/addresses");
+    await page.getByRole("button", { name: "Add address" }).click();
+    for (const [label, value] of [
+      ["Recipient name", "Fixture Customer"], ["Street address", "Original address"],
+      ["Ward", "Fixture Ward"], ["District", "Fixture District"], ["City", "Fixture City"],
+    ]) {
+      await page.getByLabel(label, { exact: true }).fill(value);
+    }
+    const cartRefresh = page.waitForRequest((request) =>
+      holdCart && new URL(request.url()).pathname === "/api/v1/cart",
+    );
+    await save.click();
+    await cartRefresh;
+    const card = page.locator(".address-card").filter({ hasText: "Original address" });
+    await card.getByRole("button", { name: "Edit", exact: true }).click();
+    await street.fill("Unsaved replacement draft");
+    await page.getByLabel("Use as default delivery address").check();
+    await expect(save).toBeDisabled();
+
+    refetch.resolve();
+    await expect(page.getByText("Address saved.", { exact: true })).toBeVisible();
+    await expect(edit).toBeVisible();
+    await expect(street).toHaveValue("Unsaved replacement draft");
+    await expect(page.getByLabel("Use as default delivery address")).toBeChecked();
+    await save.click();
+    await expect(page.getByText("Address could not be saved.", { exact: true })).toBeVisible();
+    await expect(street).toHaveValue("Unsaved replacement draft");
+    await save.click();
+    await expect(edit).toHaveCount(0);
+    const updated = page.locator(".address-card").filter({ hasText: "Unsaved replacement draft" });
+    await expect(updated.getByText("Default address")).toBeVisible();
+    await expect(page.getByText("Address could not be saved.", { exact: true })).toHaveCount(0);
+    expect(updates).toEqual([
+      expect.objectContaining({ line1: "Unsaved replacement draft", isDefault: true }),
+      expect.objectContaining({ line1: "Unsaved replacement draft", isDefault: true }),
+    ]);
+  } finally {
+    refetch.resolve();
+  }
+});
+
 test("Checkout retains a manual edit when default addresses arrive late", async ({ page }) => {
   const cart = {
     ...emptyCart,

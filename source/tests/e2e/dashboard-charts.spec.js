@@ -125,6 +125,9 @@ test("Hidden revenue tooltip does not overflow after resizing the dashboard", as
   const readBarHeights = () => page.evaluate(() => window.revenueBarHeights);
   const tooltipTransition = () => tooltip.evaluate((element) => element.style.transition);
   await expect(bars).toHaveCount(3);
+  const axisTicks = panel.locator(".recharts-wrapper text")
+    .filter({ hasText: /^\d+(?:\.\d+)?m?$/ });
+  await expect(axisTicks).toHaveText(["0", "750000", "1.5m", "2.25m", "3m"]);
   await expect.poll(async () => {
     const heights = await readBarHeights();
     return Math.min(...heights) < Math.max(...heights) * 0.8;

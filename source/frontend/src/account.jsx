@@ -527,14 +527,14 @@ const emptyAddress = {
 export function Addresses() {
   const q = useData("/me/addresses"),
     [editing, setEditing] = useState(null),
-    [form, setForm] = useState(emptyAddress),
     [saved, setSaved] = useState(false),
     action = useAction();
+  const form = editing?.draft;
+  const setForm = (draft) => setEditing((current) => current && { ...current, draft });
   const denied = [q.error, action.error].find(isAuthorizationError);
   useEffect(() => {
     if (denied) {
       setEditing(null);
-      setForm(emptyAddress);
       setSaved(false);
     }
   }, [denied]);
@@ -547,8 +547,7 @@ export function Addresses() {
           className="button secondary"
           onClick={() => {
             setSaved(false);
-            setEditing("new");
-            setForm({ ...emptyAddress });
+            setEditing({ id: null, draft: { ...emptyAddress } });
           }}
         >
           <Plus size={17} />
@@ -578,16 +577,18 @@ export function Addresses() {
                   className="text-link"
                   onClick={() => {
                     setSaved(false);
-                    setEditing(a.id);
-                    setForm({
-                      recipientName: a.recipientName,
-                      phone: a.phone || "",
-                      line1: a.line1,
-                      ward: a.ward,
-                      district: a.district,
-                      city: a.city,
-                      country: "VN",
-                      isDefault: a.isDefault,
+                    setEditing({
+                      id: a.id,
+                      draft: {
+                        recipientName: a.recipientName,
+                        phone: a.phone || "",
+                        line1: a.line1,
+                        ward: a.ward,
+                        district: a.district,
+                        city: a.city,
+                        country: "VN",
+                        isDefault: a.isDefault,
+                      },
                     });
                   }}
                 >
@@ -627,20 +628,19 @@ export function Addresses() {
       )}
       {editing && (
         <div className="panel">
-          <h2>{editing === "new" ? "A new destination" : "Edit address"}</h2>
+          <h2>{editing.id ? "Edit address" : "A new destination"}</h2>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               const r = await action.run(() =>
                 api(
-                  editing === "new"
-                    ? "/me/addresses"
-                    : `/me/addresses/${editing}`,
-                  { method: editing === "new" ? "POST" : "PATCH", body: form },
+                  editing.id ? `/me/addresses/${editing.id}` : "/me/addresses",
+                  { method: editing.id ? "PATCH" : "POST", body: form },
                 ),
               );
               if (r) {
-                setEditing(null);
+                // Keep any editor or draft that changed during the save and refetch.
+                setEditing((current) => current === editing ? null : current);
                 setSaved(true);
               }
             }}
