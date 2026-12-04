@@ -7,6 +7,15 @@ function productQuery(url, term, pageSize) {
     (pageSize === undefined || parsed.searchParams.get("pageSize") === pageSize);
 }
 
+async function expectCatalogResults(page, term, suggestions) {
+  await expect(page).toHaveURL((url) =>
+    url.pathname === "/products" && url.searchParams.get("q") === term);
+  const cards = page.locator(".catalog-results .product-card h3");
+  await expect.poll(async () =>
+    (await cards.allTextContents()).slice(0, suggestions.length),
+  ).toEqual(suggestions);
+}
+
 test("Header autocomplete debounces requests, ignores obsolete suggestions and selects via keyboard", async ({ page }) => {
   const queries = [];
   await page.goto("/");
@@ -73,6 +82,16 @@ test("Two-letter and Vietnamese-folded prefixes agree with Catalog results", asy
   const request = (term) => page.waitForResponse((response) =>
     productQuery(response.url(), term, "6") && response.ok());
 
+  async function suggest(term, enter = () => search.fill(term)) {
+    const response = request(term);
+    await enter();
+    const { data, meta } = await (await response).json();
+    const names = data.map((product) => product.name);
+    expect(names).toHaveLength(6);
+    await expect(options.locator("span")).toHaveText(names);
+    return { names, total: meta.totalItems };
+  }
+
   const belowMinimum = [];
   page.on("request", (outgoing) => {
     if (productQuery(outgoing.url(), "n̉ !", "6"))
@@ -83,42 +102,36 @@ test("Two-letter and Vietnamese-folded prefixes agree with Catalog results", asy
   await expect(search).toHaveAttribute("aria-expanded", "false");
   expect(belowMinimum).toEqual([]);
 
-  const firstResponse = request("no");
   await search.fill("");
-  await search.pressSequentially("no");
-  await firstResponse;
-  await expect(options).toHaveCount(6);
-  await expect(options.filter({ hasText: "Northstar" }).first()).toBeVisible();
+  const shortPrefix = await suggest("no", () => search.pressSequentially("no"));
+  expect(shortPrefix.names.some((name) => name.startsWith("Northstar"))).toBe(true);
+  const fullKeyword = await suggest("NORTHSTAR");
+  expect(fullKeyword.names.every((name) => name.startsWith("Northstar"))).toBe(true);
 
-  const prefixResponse = request("nor");
-  await search.fill("nor");
-  await prefixResponse;
-  await expect(options).toHaveCount(6);
-  const names = await options.locator("span").allTextContents();
-  expect(names.every((name) => name.startsWith("Northstar"))).toBe(true);
-  for (const term of ["nOr", "NOR", "nỏ", "nỏ".normalize("NFD"), "NORTHSTAR"]) {
-    const response = request(term);
-    await search.fill(term);
-    await response;
-    await expect(options).toHaveCount(6);
-    const suggested = await options.locator("span").allTextContents();
-    expect(suggested.every((name) => name.startsWith("Northstar"))).toBe(true);
-    if (term !== "NORTHSTAR") expect(suggested).toEqual(names);
+  const longerPrefix = await suggest("nor");
+  expect(longerPrefix.names.every((name) => name.startsWith("Northstar"))).toBe(true);
+  expect(shortPrefix.total).toBeGreaterThan(longerPrefix.total);
+  for (const term of ["nOr", "NOR"]) {
+    expect(await suggest(term)).toEqual(longerPrefix);
   }
-
-  await search.fill("nỏ");
-  await expect(options).toHaveCount(6);
   await header.getByRole("button", { name: "View all results" }).click();
-  await expect(page).toHaveURL((url) => url.searchParams.get("q") === "nỏ");
-  const cards = page.locator(".catalog-results .product-card h3");
-  await expect(cards.first()).toHaveText(names[0]);
-  expect((await cards.allTextContents()).slice(0, 6)).toEqual(names);
+  await expectCatalogResults(page, "NOR", longerPrefix.names);
+
+  await page.goto("/");
+  for (const term of ["nỏ".normalize("NFD"), "nỏ"]) {
+    expect(await suggest(term)).toEqual(shortPrefix);
+  }
+  await header.getByRole("button", { name: "View all results" }).click();
+  await expectCatalogResults(page, "nỏ", shortPrefix.names);
 });
 
 test("Header IME shows suggestions during composition and only a later Enter submits", async ({ page }) => {
   await page.goto("/");
   const header = page.getByRole("search", { name: "Storefront search" });
   const search = header.getByRole("combobox");
+  const suggestions = header.getByRole("listbox", { name: "Product suggestions" });
+  const names = suggestions.getByRole("option").locator("span");
+  const term = "nỏ";
   const queries = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
@@ -127,10 +140,16 @@ test("Header IME shows suggestions during composition and only a later Enter sub
   });
   await search.focus();
   const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Input.imeSetComposition", { text: "nỏ", selectionStart: 2, selectionEnd: 2 });
-  await expect(header.getByRole("option").first()).toContainText("Northstar");
-  await expect(search).toHaveValue("nỏ");
-  expect(queries).toEqual(["nỏ"]);
+  const response = page.waitForResponse((result) =>
+    productQuery(result.url(), term, "6") && result.ok());
+  await cdp.send("Input.imeSetComposition", { text: term, selectionStart: 2, selectionEnd: 2 });
+  const { data } = await (await response).json();
+  const expected = data.map((product) => product.name);
+  expect(expected).toHaveLength(6);
+  await expect(suggestions).toBeVisible();
+  await expect(names).toHaveText(expected);
+  await expect(search).toHaveValue(term);
+  expect(queries).toEqual([term]);
   await search.evaluate((input) => {
     input.dispatchEvent(new KeyboardEvent("keydown", {
       key: "Enter", isComposing: true, bubbles: true, cancelable: true,
@@ -138,14 +157,14 @@ test("Header IME shows suggestions during composition and only a later Enter sub
     input.form.requestSubmit();
   });
   await expect(page).toHaveURL("/");
-  await cdp.send("Input.insertText", { text: "nỏ" });
+  await cdp.send("Input.insertText", { text: term });
   await expect(page).toHaveURL("/");
-  await expect(search).toHaveValue("nỏ");
-  await expect(header.getByRole("option").first()).toContainText("Northstar");
-  expect(queries).toEqual(["nỏ"]);
+  await expect(search).toHaveValue(term);
+  await expect(names).toHaveText(expected);
+  expect(queries).toEqual([term]);
   await search.press("Enter");
-  await expect(page.getByRole("combobox", { name: "Search collection" })).toHaveValue("nỏ");
-  await expect(page.locator(".catalog-results .product-card h3").first()).toContainText("Northstar");
+  await expectCatalogResults(page, term, expected);
+  await expect(page.getByRole("combobox", { name: "Search collection" })).toHaveValue(term);
 });
 
 test("Catalog keeps its grid while a search or a clear awaits fresh results", async ({ page }) => {
