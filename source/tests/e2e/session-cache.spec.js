@@ -41,13 +41,16 @@ const secondAddress = {
 const order = {
   id: "order-fixture",
   orderNumber: "FIRST-FIXTURE-ORDER",
-  status: "pending",
+  status: "confirmed",
   createdAt: "2026-01-12T07:00:00.000Z",
   totalPaidVnd: 400000,
   shippingAddress: firstAddress,
   buyerEmail: fixtures.first.email,
   items: [],
-  statusHistory: [],
+  statusHistory: [
+    { id: "current-status", status: "confirmed", changedAt: "1970-01-01T00:00:00.000Z" },
+    { id: "initial-status", status: "pending", changedAt: "2026-01-12T07:00:00.000Z" },
+  ],
 };
 const meta = { page: 1, totalPages: 1, totalItems: 1, pageSize: 12 };
 
@@ -122,6 +125,8 @@ test("Identity changes and denied requests do not display retained private reads
     await page.goto("/account/orders");
     await page.getByRole("link", { name: /FIRST-FIXTURE-ORDER/ }).click();
     await expect(page.getByText(firstAddress.recipientName)).toBeVisible();
+    // Legacy timestamps can place the current status before a newer history row in the API.
+    await expect(page.locator(".timeline li strong")).toHaveText(["pending", "confirmed"]);
     await page.getByRole("link", { name: "Addresses", exact: true }).click();
     await delayedAddress.promise;
     await page.getByRole("button", { name: "Sign out", exact: true }).click();

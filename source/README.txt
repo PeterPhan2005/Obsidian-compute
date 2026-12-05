@@ -13,10 +13,11 @@ No npm install, manual database creation, migrations or seed command is needed.
 Compose automatically uses docker-compose.yml in this directory.
 The first run downloads images and builds the app. A clean build needs access
 to the image registries, npm and Hugging Face for the pinned AI model assets.
-Open http://localhost:8080
+Storefront: http://localhost:8080
+API health: http://localhost:8080/api/v1/health
 Email inbox: http://localhost:8025
 
-To inspect readiness: docker compose ps
+To inspect readiness: docker compose ps --all (init should exit 0)
 To inspect a startup issue: docker compose logs --tail=100 init api-a api-b realtime worker elasticsearch
 After changing source code: docker compose up -d --build
 To stop without deleting data: docker compose down
@@ -24,7 +25,8 @@ Database, uploaded media and the search index persist in named volumes.
 
 CONTROLLED LAN DEMONSTRATION
 ----------------------------
-The default one-command setup uses http://localhost:8080. To demonstrate
+The default settings are intended for a local demonstration at http://localhost:8080.
+The storefront port is published on the host. Restrict network access as needed. To demonstrate
 interactively from another device on the LAN, find the Docker host's LAN IP
 or hostname. Add its exact browser origin to source/.env, for example:
 
@@ -36,7 +38,10 @@ against APP_BASE_URL. For localhost mode, remove that override and run the
 same Compose command. Keep 8080:80 and leave Mailpit at 127.0.0.1:8025 on the
 Docker host. Use HTTP LAN mode with synthetic demo data on a controlled network.
 Public hosting requires a TLS endpoint, the exact HTTPS APP_BASE_URL, private
-database and signing credentials, and SEED_DEMO_DATA=false. Provision an
+database and signing credentials, and SEED_DEMO_DATA=false on a fresh database.
+Replace the local database credentials in the deployment configuration and
+use an independent non-demo JWT_SECRET. Disable demo payment via
+DEMO_PAYMENT_ENABLED=false for a public deployment. Provision an
 approved SMTP sender if real messages are required. Keep the Compose HTTP
 listener and Mailpit off the public network. Demo accounts and the sandbox
 checkout are intended for controlled demonstrations.
@@ -88,7 +93,9 @@ Fresh demo seed gives Sam one historical 1,000,000 VND order and 100 points.
 GOOGLE SIGN-IN
 --------------
 Google OIDC uses state, browser binding, nonce, PKCE and signed ID tokens.
-Configure the following in source/.env:
+Copy source/.env.example to source/.env and configure:
+
+    APP_BASE_URL=http://localhost:8080
 
     GOOGLE_CLIENT_ID=...
     GOOGLE_CLIENT_SECRET=...
@@ -101,9 +108,10 @@ from APP_BASE_URL.
 The detailed guide is ../docs/GOOGLE_OAUTH_SETUP.md.
 After setting credentials, run docker compose up -d.
 The frontend never receives the client secret. .env is excluded from Git and
-Docker build contexts. The core website boots without Google credentials;
-Google sign-in explains that it is unavailable in that case.
-The final real Google account consent/callback must be verified in a browser.
+Docker build contexts. Without valid Google configuration, the login page shows an explanation in
+place of Continue with Google. Password and Email code are available. The
+OAuth fixture passed in verification. Real Google consent and callback have
+not been verified.
 
 EMAIL DELIVERY
 --------------
@@ -124,10 +132,16 @@ Set APP_BASE_URL to the URL recipients can reach for password reset links.
 Run docker compose up -d after editing the file. The worker sends to recipients
 in the outbox, including messages pending before a configuration change. Use an
 isolated, clean queue and an approved test inbox to check external delivery.
+Mailpit is the verified demonstration path for OTP, reset and order messages.
+Delivery through an external SMTP provider has not been verified.
 
 FEATURES
 --------
-- Separate landing page and catalog; every product list has numbered pagination.
+- Separate landing page and catalog with numbered pagination, light/dark
+  themes, reduced-motion support and contextual transitions.
+- Catalog state and scroll restoration, filter chips, breadcrumbs, keyboard
+  autocomplete, Quick View, gallery lightbox, sticky mobile buy controls and
+  Mini Cart. See ../docs/IMPLEMENTATION_STATUS.md for accepted enhancements.
 - Browser-side English and Vietnamese product recommendations from the Catalog.
 - Search, category/brand/price/rating filters and name/price ascending/descending
   sorts; product variants with independent prices and stock.
@@ -228,20 +242,23 @@ For example: "A portable notebook for reading documents while I travel" or
 budget are optional. Exact counts may use digits or common English and
 Vietnamese number words from one through ninety-nine. For example, try
 "Laptop dưới 30 triệu, số lượng 4" or "Find four notebooks under 30 million VND".
-The default is three results, with three cards per page. Requests with
-only supported filters use Catalog eligibility and skip model inference.
+Dynamic Top-K defaults to three, with three cards per page. A new request
+replaces earlier results and starts on page 1. Supported filter-only
+requests use Catalog eligibility and skip model inference.
 Usage-based requests without explicit price order ask for narrower filters
 if more than 64 eligible products remain. Each card shows the lowest in-stock
 variant that meets all applicable price and exact RAM, storage or VRAM limits.
-Use a single exact quantity and explicit comparisons for price limits.
+Use a single positive whole-number quantity, a 5–300 character prompt and
+explicit price comparisons or ranges. Invalid or conflicting intent may ask
+for clarification. If too few products qualify, the UI shows the shortfall.
 
 Inference runs in a browser Web Worker using WASM, with model assets served
 from the storefront origin. A clean build downloads and verifies checksums for
 the pinned multilingual MiniLM q8 model. The first usage-based recommendation downloads
 about 158 MB from the storefront. It may take time and memory on slower devices.
 Describe the intended use in positive terms. Semantic ranking can be weak for
-similar products. Use ordinary Catalog
-search and filters when needed. Real mobile-device performance is unmeasured.
+similar products. The model ranks Catalog entries and has limited support for
+complex instructions. Use ordinary Catalog search and filters when needed. Real mobile-device performance is unmeasured.
 See ../Bonus/04_AI_Product_Recommendation.md for model and evidence details.
 
 TESTS
@@ -277,7 +294,7 @@ web and inbox ports when an isolated preview is already running.
 The verifier writes its suite log to test-results/verification/<project>/suites.log.
 Browser artifacts and HTML reports are written to test-results/<project>/ and
 playwright-report/<project>/ respectively. A direct Playwright run uses the
-manual subdirectories. Existing demonstration screenshots stay in docs/evidence/.
+manual subdirectories. Historical demonstration screenshots are kept separately from this source package.
 The default browser is Playwright Chromium. To use an already installed
 Chromium browser instead, set PLAYWRIGHT_CHROMIUM_EXECUTABLE to its absolute path.
 
@@ -312,13 +329,19 @@ with Linux amd64 support. Ports 8080 and 8025 must be free. If the packages are
 private, sign in to ghcr.io with a classic PAT that has read:packages and
 access to both packages. Public packages can be pulled anonymously.
 
-PowerShell example. Replace the placeholders with the actual digest references.
+PowerShell example. Use the matched manifest digest pair from
+../Bonus/01_CI_CD.md for application checkpoint 1554d6f. The SHA tag was
+published by both branches, so pin the digests for the selected run.
 
     $env:OBSIDIAN_BACKEND_IMAGE = '<backend image reference with digest>'
     $env:OBSIDIAN_FRONTEND_IMAGE = '<frontend image reference with digest>'
     docker compose -p obsidian-delivered -f docker-compose.yml -f compose.images.yaml up -d --no-build
     docker compose -p obsidian-delivered -f docker-compose.yml -f compose.images.yaml ps --all
     curl.exe --fail http://localhost:8080/api/v1/health
+
+When finished, stop the same project and keep its data:
+
+    docker compose -p obsidian-delivered -f docker-compose.yml -f compose.images.yaml stop
 
 After startup, open http://localhost:8080 and check that catalog images load.
 The override removes application build definitions. Init, both API replicas,
@@ -337,13 +360,15 @@ Newly created GHCR packages start private. Package visibility is managed separat
 
 CI/CD BONUS EVIDENCE
 --------------------
-The accepted Batch 08 run is 45864609725 at 3c76f02021a4c123a456adc2ba53c0f41987dc39.
-Its two GHCR digest references are in ../Bonus/04_AI_Product_Recommendation.md.
+The latest released application commit is 1554d6f. The verified delivery runs
+and their GHCR image digests are listed in ../Bonus/01_CI_CD.md. This source
+package also includes a local timeline display correction. Build from source
+to run that correction. The published images predate it.
 The four guides under ../Bonus/ cover CI/CD, Microservices, Elasticsearch and
 AI. Include them with the final submission and cite the matching evidence in
 Readme.txt, Rubrik.docx and the narrated 1080p demo.mp4. Capture the source-based
 one-command startup. Keep credentials, test traces and private data outside
-the submission evidence. The Batch 09 candidate uses local verification.
+the submission evidence.
 
 KNOWN BOUNDARIES
 ----------------
@@ -352,9 +377,9 @@ KNOWN BOUNDARIES
   Attribution: /media/catalog/credits.html and ../docs/ASSET_SOURCES.md.
 - Mailpit captures email locally; it does not deliver to public email inboxes.
 - Real Google consent/callback and external SMTP delivery still need verification.
-- The Batch 08 frontend build/development audit recorded High Sharp advisories
-  through Transformers.js. The browser bundle excludes native Sharp. The
-  separate Backend upload dependency uses Sharp 0.35.5 at this checkpoint.
+- The 5 December 2026 npm audit found three High entries in the frontend AI
+  build/development dependency graph. The browser bundle excludes native
+  Sharp, and the Backend workspace production audit reported zero entries.
 - The outbox retries transient SMTP failures with exponential backoff and a stable
   Message-ID. As with SMTP generally, a crash after server acceptance but before
   marking a message sent can cause redelivery; exactly-once external delivery is

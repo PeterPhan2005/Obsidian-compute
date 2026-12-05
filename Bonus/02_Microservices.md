@@ -44,22 +44,14 @@ The final Nginx configuration uses a shared upstream zone and Docker DNS re-reso
 
 ## Running the released version
 
-Use the Compose files, Nginx configuration and catalog media from [commit `068bb1eca89283241544310186b3da95e122abee`](https://github.com/PeterPhan2005/Obsidian-compute/commit/068bb1eca89283241544310186b3da95e122abee). Use Docker with Linux amd64 support and modern Compose v2. Ensure ports 8080 and 8025 are available; stop only a demo stack that you own before starting a different stack. In PowerShell, from `source/`:
+Use the accepted source at `1554d6f284993ea3f8ba1dc78bf7713e8620f4e1`. The normal instructor path is `docker compose up -d` from `source/`. The optional [GHCR alternative](01_CI_CD.md#running-the-released-version) uses the same services. For the PowerShell demo commands below, use the Compose argument list for whichever project you started.
 
 ```powershell
-$env:OBSIDIAN_BACKEND_IMAGE = 'ghcr.io/peterphan2005/obsidian-compute-backend@sha256:14ed59c43493822c49e35d6d7da430e55507292f1df9241870c782dd01dd3d61'
-$env:OBSIDIAN_FRONTEND_IMAGE = 'ghcr.io/peterphan2005/obsidian-compute-frontend@sha256:58777cd5614050c915acbef7e180ba1f85cafb469f0c6560d564c08e12363e14'
-$compose = @('-p', 'obsidian-microservices-demo', '-f', 'docker-compose.yml', '-f', 'compose.images.yaml')
-docker pull --platform linux/amd64 $env:OBSIDIAN_BACKEND_IMAGE
-docker pull --platform linux/amd64 $env:OBSIDIAN_FRONTEND_IMAGE
-docker compose @compose up -d --no-build
+# Default source-based project, from source/
+$compose = @('-f', 'docker-compose.yml')
 docker compose @compose ps --all
 curl.exe --fail http://localhost:8080/api/v1/health
 ```
-
-Open `http://localhost:8080` (storefront) and `http://localhost:8025` (Mailpit on the Docker host). Init, `api-a`, `api-b`, `realtime` and `worker` share the Backend image; `frontend` uses the Frontend image. If the packages are private, authenticate with GHCR using a classic PAT with `read:packages` and permission to read both packages. Public packages support anonymous pulls. Never display credentials. For the normal source-based submission, run **`docker compose up -d`** from `source/` without the image override; no GHCR login is required. [Source deployment instructions](https://github.com/PeterPhan2005/Obsidian-compute/blob/068bb1eca89283241544310186b3da95e122abee/source/README.txt)
-
-When finished, run `docker compose @compose stop` to stop only this demo stack and retain its volumes. A temporary IPAM override outside the repository may be required if the local Docker address pool is exhausted. Choose a non-overlapping subnet; do not delete unrelated networks or volumes.
 
 ## Demonstration sequence
 
@@ -67,7 +59,7 @@ When finished, run `docker compose @compose stop` to stop only this demo stack a
 2. Run `docker compose @compose stop realtime`. Submit a new comment while the Gateway is stopped, showing that Core HTTP still commits the write. Run `docker compose @compose start realtime`. Show the observing window recovering current state through REST when WebSocket reconnects, then send another comment to confirm live updates.
 3. Run `docker compose @compose stop worker` on the isolated demo stack. Complete a synthetic checkout. Show the successful order and the absence of its confirmation email in Mailpit. Run `docker compose @compose start worker`; wait for and open the confirmation email for the same order number. This demonstrates asynchronous email processing without blocking checkout.
 4. Call the health endpoint repeatedly to show both `X-Instance-Id` values. Stop one Core replica, verify that requests reach the other, then start it again and check readiness. This is evidence of routing and failover, not a production load benchmark.
-5. Show current Actions run `45983344230`, the **112/112** result, the verify-before-publish sequence, and the digest-pinned deployment evidence in Bonus 01. Stop the demo stack while retaining volumes.
+5. Show the [final CI run and matched image pair](01_CI_CD.md#current-release-evidence). Stop the demo stack while retaining volumes.
 
 ## Verification evidence and limitations
 
@@ -77,11 +69,17 @@ When finished, run `docker compose @compose stop` to stop only this demo stack a
 - The verifier matched runtime image IDs for six application containers, including completed init and the Gateway. At this checkpoint the verify and publish job timeouts were 20 and 10 minutes. Publish loaded the same-run artifact; full-SHA tags, OCI revision labels and the two digests were checked. [Historical publish log](https://github.com/PeterPhan2005/Obsidian-compute/actions/runs/45777143382/job/139764568023). Historical Backend digest: `sha256:bdc3f001d9bb6aed724bc5250c29ddea200d23cc3f5c6ae60901b084a2a5d5b6`; Frontend: `sha256:34bb9d57eba34adee11e44349884d226f108ba59e81f2d3b4e3f6adc0c08085e`.
 - The clean project `obsidian-batch06-ghcr-caa0097fcc` ran those historical images with `--no-build`. Init exited 0; both Core replicas and the Gateway were healthy; Worker was running; six container image IDs matched. A probe received HTTP 201 from `api-a` and then `comment.created` through Redis and the Gateway with matching product and comment IDs. The verification stack was stopped.
 
+### Historical technical acceptance at `068bb1e`
+
+The historical `068bb1e` run passed **112/112** (66 Backend/OAuth and 46 Playwright). The original run, artifact, image references and delivered verification are recorded in [Bonus 01](01_CI_CD.md#historical-technical-acceptance-at-068bb1e).
+
+Delivered-image checks at that checkpoint also reported successful Core recreation with changed IP addresses without restarting Nginx, distribution to both replicas after recovery, successful routing to the remaining replica when one Core stopped, cross-replica realtime events, and Worker recovery with expired/used/superseded authentication challenges discarded. The current regression suites include `auth-outbox.test.js` and `public-comments.test.js`, as well as the realtime and checkout tests. The acceptance evidence covers the implemented behaviors; it does not establish unlimited scalability or exactly-once SMTP delivery.
+
 ### Current release evidence
 
-Final Technical Acceptance: [`068bb1e`](https://github.com/PeterPhan2005/Obsidian-compute/commit/068bb1eca89283241544310186b3da95e122abee) on `fix-issue`. [GitHub Actions run 45983344230, attempt 1](https://github.com/PeterPhan2005/Obsidian-compute/actions/runs/45983344230) passed the production build, both image builds and **112/112** verification results (66 Backend/OAuth and 46 Playwright). The [`verify` job 140452548674](https://github.com/PeterPhan2005/Obsidian-compute/actions/runs/45983344230/job/140452548674) verified all six application container image IDs and exported `verified-images` (artifact ID `15190671043`, archive SHA-256 `fe31fdb75a6d3298fbd2d370b945efc854000df54855f698e55bed1a9d31eeef`). The [`publish` job 140455407773](https://github.com/PeterPhan2005/Obsidian-compute/actions/runs/45983344230/job/140455407773) loaded that artifact without rebuilding and published both full-commit-SHA tags. The technical advisor independently checked the remote commit, Actions jobs and test results, artifact metadata, and registry manifest digests against the publish logs. Codex performed and reported the local image configuration digest comparisons and delivered-image execution: both images were pulled by digest, run with `--no-build` using Compose from the exact commit, and passed **112/112** in the isolated verifier. Init exited `0`; all six application container image IDs matched. A temporary IPAM override addressed local Docker address-pool exhaustion; isolated stacks were stopped with volumes retained.
+The screening captures from 29 November show both instance IDs and a successful response from the remaining replica after stopping `api-a`. These are historical observations. [Both replicas](https://github.com/PeterPhan2005/Obsidian-compute/blob/1554d6f284993ea3f8ba1dc78bf7713e8620f4e1/Bonus/evidence/micro-07-scaling.png) · [Failover](https://github.com/PeterPhan2005/Obsidian-compute/blob/1554d6f284993ea3f8ba1dc78bf7713e8620f4e1/Bonus/evidence/micro-07-scaling-02.png).
 
-Codex's final delivered-image checks also reported successful Core recreation with changed IP addresses without restarting Nginx, distribution to both replicas after recovery, successful routing to the remaining replica when one Core stopped, cross-replica realtime events, and Worker recovery with expired/used/superseded authentication challenges discarded. The current regression suites include `auth-outbox.test.js` and `public-comments.test.js`, as well as the realtime and checkout tests. The acceptance evidence covers the implemented behaviors; it does not establish unlimited scalability or exactly-once SMTP delivery.
+The final CI runs cover the application on both replicas with the Gateway and Worker present. For run IDs, image references and the separate local rollout of the corrected Frontend, see [current CI evidence](01_CI_CD.md#current-release-evidence).
 
 ### Known limitations
 

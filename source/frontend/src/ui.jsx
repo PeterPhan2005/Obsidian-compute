@@ -434,6 +434,9 @@ export function Totals({ quote: q }) {
   );
 }
 export function OrderContent({ order: o }) {
+  const timeline = o.statusHistory.toSorted(
+    (a, b) => Date.parse(b.changedAt) - Date.parse(a.changedAt),
+  );
   return (
     <div className="order-layout">
       <div>
@@ -459,7 +462,7 @@ export function OrderContent({ order: o }) {
         <div className="panel">
           <h2>Order timeline</h2>
           <ol className="timeline">
-            {o.statusHistory.map((s) => (
+            {timeline.map((s) => (
               <li key={s.id || s.status}>
                 <span className="timeline-dot" />
                 <strong>{s.status}</strong>
